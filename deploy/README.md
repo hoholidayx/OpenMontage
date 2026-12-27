@@ -11,9 +11,9 @@
 
 第二阶段已启用 [Studio Breeze 按需启动与 HTTP 直连](tts.md)。管理脚本自动加载同目录的 `compose.override.yaml`，升级时保留并备份此文件。
 
-## 图片接入计划
+## 图片接入
 
-[ComfyBridge 图片生成与编辑方案](comfybridge-image-plan.md) 记录了 Pi 插件调研、NAS 路由、任务恢复与验收步骤。已从 NAS 容器读取 MCP 工具清单，图片 Provider 尚待实现。
+[ComfyBridge 图片 Provider](comfybridge-image-plan.md) 已部署为仅发现模式。共享的 [Compose 覆盖文件](compose.providers.yaml) 保留 Studio TTS，并将图片选择器限定为本地 Bridge。默认关闭实际生图。使用 [只读检查](check_comfybridge.py) 验证连通性，无需提交图片任务。
 
 ## 构建与发布
 

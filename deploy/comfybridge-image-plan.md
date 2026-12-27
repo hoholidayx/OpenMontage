@@ -1,6 +1,6 @@
 # NAS 通过 ComfyBridge 生成与编辑图片
 
-**状态（2026-12-27）**　设计方案。已核对 Pi 插件源码和安装版，并从 NAS 的 Backlot 容器完成 MCP 初始化与 `tools/list`。尚未实现或部署图片 Provider，未提交生图任务。工具清单只能证明接口可达，GPU、模型权重与姿态节点仍需真实验收。
+**状态（2026-12-27）**　已部署在 NAS，当前仅允许发现能力。生产环境的 `COMFYBRIDGE_IMAGE_ENABLED=0`，注册表将 Provider 标记为 `degraded`，客户端禁止 `tools/call`。已验证 MCP 初始化和 `tools/list`。没有向真实 Bridge 提交任务、上传参考图或启动推理。GPU、权重、姿态节点及实际画面效果尚待授权后验收。
 
 ## 接入位置
 
@@ -13,10 +13,10 @@ Mini 上的 Agent → SSH → NAS 上的 docker compose exec -T backlot
 
 OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和人工审核。Bridge 管理工作流、GPU 排队与按需启动。NAS 只跟踪自己提交的任务，不直接操作 ComfyUI。Backlot 在 `192.168.31.250:4750` 只读展示项目和事件，不新增管理接口。视频接入另行规划。
 
-| 层次 | 已部署的 Studio Breeze | 拟接入的 ComfyBridge 图片 |
+| 层次 | 已部署的 Studio Breeze | ComfyBridge 图片 |
 | --- | --- | --- |
-| OpenMontage 入口 | `tts_selector` → [BreezeTTS(BaseTool)](../tools/audio/breeze_tts.py) | [image_selector](../tools/graphics/image_selector.py) → `ComfyBridgeImage(BaseTool)` |
-| 客户端 | [Python 客户端](../tools/_breeze/) 封装分段、缓存、按需启动和 HTTP 调用，兼容旧任务库 | Python 使用已有的 requests、Pillow 和标准库 SQLite，按 Pi 图片插件的协议及恢复规则实现 |
+| OpenMontage 入口 | `tts_selector` → [BreezeTTS(BaseTool)](../tools/audio/breeze_tts.py) | [image_selector](../tools/graphics/image_selector.py) → [ComfyBridgeImage(BaseTool)](../tools/graphics/comfybridge_image.py) |
+| 客户端 | [Python 客户端](../tools/_breeze/) 封装分段、缓存、按需启动和 HTTP 调用，兼容旧任务库 | [Python 客户端](../tools/_comfybridge/) 使用 requests、Pillow 和标准库 SQLite，按 Pi 图片插件的协议及恢复规则实现 |
 | 远端任务 | NAS 本地 SQLite 任务号。必要时 SSH 启动 Studio，HTTP 同步取 WAV | Bridge 提供可续查的远端任务号，按 MCP 回执取 PNG |
 
 两个入口都遵循 Python [BaseTool 和 ToolResult](../tools/base_tool.py) 契约。图片接入选择 Python 直连，便于保留 Bridge 返回的姿态执行证据，也无需在 NAS 加载 Pi 会话、Bot 配置、Markdown 投递或其他图片后端。保留[现有语音部署](tts.md)。
@@ -31,7 +31,7 @@ OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和
 
 | 调用输入 | 处理规则 |
 | --- | --- |
-| `model`、`preset` | 建议默认 `chatr-omni` + `fast`。当前 ChatR Fast / Quality 为 8 / 35 步，可显式选 `qwen-image-2.1` 的 6 / 40 步。草稿优先 Fast，正式关键帧可选 Quality。 |
+| `model`、`preset` | 默认 `chatr-omni` + `fast`。当前 ChatR Fast / Quality 为 8 / 35 步，可显式选 `qwen-image-2.1` 的 6 / 40 步。草稿优先 Fast，正式关键帧可选 Quality。 |
 | `prompt`、`n` | 提示词非空且最多 8000 字符。每个任务一张 PNG，拒绝多张请求。 |
 | `aspect_ratio` 或 `width` 与 `height` | 映射为 `size`。支持 auto、1:1、2:3、3:2、3:4、4:3、9:16、16:9、21:9 或明确宽高。单边 64–2048 且为 32 的倍数。尺寸冲突或无法精确满足时拒绝。 |
 | `generation_mode`、`image_path`、`image_paths` | 文生图不传参考图。编辑按原顺序提交 1–10 张 PNG Base64，使用 `<image1>`、`<image2>` 等标识。拒绝远程 URL、原始工作流和不支持的编辑模式。 |
@@ -45,15 +45,36 @@ OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和
 
 ## 任务恢复
 
-1. 提交前生成小写 UUID，即 Bridge 的 `request_id` 和 `task_id`。在 NAS 私有 SQLite 中保存项目、输出路径、调用标识（可用 `external_task_id`）、服务端点、规范化参数、有序输入快照及摘要。用唯一约束和执行租约防止重复提交。同一调用标识对应不同参数时报冲突。
+1. 提交前生成小写 UUID，即 Bridge 的 `request_id` 和 `task_id`。在 NAS 私有 SQLite 中保存项目、输出路径、调用标识（可用 `external_task_id`）、服务端点、规范化参数、有序输入快照及摘要。用 SQLite 唯一约束和本机进程文件锁防止重复提交。同一调用标识对应不同参数时报冲突。
 2. 持久化待确认状态后调用 `image_submit`。回执丢失时先以原 UUID 查询。仅当从未确认受理且返回 `task_not_found` 时，才允许以原 UUID、原参数和快照重放。已受理任务丢失、过期或失败时保留诊断信息。
 3. 按 `status_detail.poll_after_seconds` 续查。对队列满、暂时不可用和传输错误有限退避。遇到 `submission_uncertain` 续查原任务，遇到 `next_action=inspect` 停止自动处理。禁止因超时另建任务。
 4. `completed` 后调用 `image_result`。取图中断时只续取，发布中断时先校验已有文件。校验失败保留原因，不覆盖冲突文件。
 5. `execute()` 默认等待。等待超时返回含任务号和恢复信息的未成功 `ToolResult`。容器重启后由 Agent 重新调用恢复，不增加常驻调度进程。任务记录与制作阶段 checkpoint 分开，只有校验通过的产物才能进入 `asset_manifest`。
 
-## NAS 配置草案
+## 调用与恢复约定
 
-以下变量拟在图片 Provider 落地时加入 NAS Compose 配置。当前部署尚不读取这些变量。
+Agent 使用 [图片技能](../.agents/skills/comfybridge-image/SKILL.md) 和 `image_selector`。目前生产环境禁止实际调用。下面是启用后单张文生图的参数示例，项目须先由 OpenMontage 初始化。
+
+```json
+{
+  "preferred_tool": "comfybridge_image",
+  "model": "chatr-omni",
+  "preset": "fast",
+  "prompt": "<已确认的场景描述>",
+  "aspect_ratio": "16:9",
+  "external_task_id": "scene-001-v1",
+  "output_path": "/data/projects/demo/assets/images/scene-001-v1.png"
+}
+```
+
+- 输出使用项目内绝对路径、`projects/<项目>/assets/images/…`，或配合 `project_dir` 的项目相对路径。参考图相对路径以输出所属项目为基准。单图传 `image_path`，多图传 `image_paths`，不要混用。
+- 私有 SQLite 用项目和 `external_task_id` 去重。省略标识时按项目和输出路径去重。首轮冻结有序 PNG 快照，之后同参数调用始终恢复原任务，即使原图已变更或删除。新版本请使用新的标识和输出路径。路径相同但参数冲突会报错。
+- 默认等待 600 秒，可用 `poll_timeout` 调整，最长 3600 秒。超时后从失败回执的 `data.task_id` 核实任务，再以原参数续查。收到 `resume_active_job_first` 时先处理原任务。遇到 `inspect_job` 时核对 Bridge 记录，禁止盲目创建新任务。
+- 成功时 `artifacts[0]` 为项目 PNG，`data` 包含任务 ID、实际档位、seed、尺寸、摘要、姿态结果和可用的计时信息。保留私有任务库和输入快照用于恢复，备份及清理时按私密素材处理。
+
+## NAS 配置
+
+[Compose 覆盖文件](compose.providers.yaml) 同时管理 Breeze 与图片配置。镜像 `openmontage:nas-15f5462` 已在 NAS 本机构建并运行。
 
 ```dotenv
 OPENMONTAGE_IMAGE_TOOL=comfybridge_image
@@ -62,17 +83,43 @@ COMFYBRIDGE_IMAGE_MODEL=chatr-omni
 COMFYBRIDGE_IMAGE_PRESET=fast
 COMFYBRIDGE_STATE_DIR=/data/comfybridge
 COMFYBRIDGE_IMAGE_CONCURRENCY=1
+COMFYBRIDGE_IMAGE_ENABLED=0
 ```
 
 沿用 [TTS 选择器](../tools/audio/tts_selector.py) 的部署限定方式，统一约束图片候选、排名、估价和回退。未设置限定时保留上游行为。NAS 遇到配置缺失、服务不可用或路由冲突时停止，禁止切换云端、图库或原始 ComfyUI。端点只取部署配置，禁用环境代理和重定向。HTTP 仅限可信局域网。
 
-数据盘 `/srv/mergerfs/storage/nas_workspace/openmontage/comfybridge` 拟挂载到 `/data/comfybridge`，存放 `tasks.sqlite` 及 `inputs/<task-id>/`，与 `projects`、`speech` 平级。保留现有 TTS 挂载。镜像只在 NAS 独立检出中构建，不安装模型或 GPU 依赖，不改变端口、DNS、nginx 或 Toonflow。
+数据盘 `/srv/mergerfs/storage/nas_workspace/openmontage/comfybridge` 挂载到 `/data/comfybridge`，存放 `tasks.sqlite` 及 `inputs/<task-id>/`，与 `projects`、`speech` 平级。保留现有 TTS 挂载。镜像只在 NAS 独立检出中构建，不安装模型或 GPU 依赖，不改变端口、DNS、nginx 或 Toonflow。
 
-## 实施与验收顺序
+## 检查与验收
 
-1. 增加 `tools/_comfybridge/{client,image,jobs,media}.py`。用模拟 MCP 覆盖能力变化、回执丢失、并发去重、重启、错误分流、过期、损坏文件和越界路径。
-2. 增加 `tools/graphics/comfybridge_image.py`，补充选择器参数声明、本地路由、模型发现和专属 `agent_skills`。验证显式参数不会被选择器提前剔除，离线、冲突和排名操作均不会访问其他后端。
-3. 在 NAS 备份原镜像标识及 Compose 覆盖文件，合并图片配置并验证注册表、数据盘写入和 MCP 工具清单。先完成无生成检查，再用合成素材逐项验证 ChatR Fast、Quality、单图编辑、多图编辑及姿态控制。
-4. 在独立测试项目中验证中断恢复。同一任务跨容器重启只生成一次，核对任务号、PNG 摘要、实际参数、Backlot 展示、资产清单和 checkpoint。记录排队、执行时间与 NAS 资源占用。更新图片使用指南、专属技能和验收记录。
+在 NAS 部署目录执行以下检查。脚本检查路由和状态目录的临时文件读写，仅向 Bridge 发送初始化、初始化通知和工具清单请求，探测客户端禁止调用任何 MCP 工具。
 
-回滚按 [NAS 部署说明](README.md) 恢复上一版镜像和包含 TTS 的原覆盖文件。保留项目、任务库和快照，先核实在途任务，避免回滚后重复生成。
+```bash
+cd /root/workspace/openmontage
+docker compose exec -T backlot python - < src/deploy/check_comfybridge.py
+./manage status
+```
+
+| 验收层 | 2026-12-27 结果 |
+| --- | --- |
+| 本地离线与回归测试 | 图片、选择器、TTS、技能指针、回退名称和 Backlot 相关测试共 658 项通过 |
+| NAS 断网容器 | 56 项图片模拟测试与 28 项 Breeze 测试通过。覆盖队列拒绝、回执丢失、重启、去重、端点与文件校验 |
+| NAS 数据盘跨容器恢复 | 两个断网容器共用临时目录。模拟提交时中断，第二个容器沿用原 UUID 续查，校验并原子保存测试 PNG，确认 Backlot 完成事件。临时数据已清理 |
+| NAS 运行实例 | 发现 ChatR Omni、Qwen Image 2.1、fast、quality、最多 10 张参考图及 pose_control。图片目录无任务，TTS 仍限定为可用的 breeze_tts，看板健康 |
+| 真实模型验收 | 未执行。待明确授权后，先用合成素材做单张 Fast 样例，随后验证 Quality、单图与多图编辑、姿态证据、任务恢复、看板、资产清单、checkpoint 和资源占用 |
+
+只有明确允许真实模型验收后，才将 NAS 的 `compose.override.yaml` 中 `COMFYBRIDGE_IMAGE_ENABLED` 设为字符串 `"1"`，校验 Compose 并通过 `./manage start` 重建容器。该开关只从部署环境读取。关闭时设回 `"0"` 并重建。切换前先核实在途任务，重建容器不会取消已由 Bridge 受理的任务。
+
+## 回滚
+
+保留数据盘项目、语音、任务库与快照。排空在途任务并另存当前配置后，可恢复仅有 Python TTS 的前一版镜像及原 Compose 文件。
+
+```bash
+set -e
+cd /root/workspace/openmontage
+docker image inspect openmontage:nas-353a4dc >/dev/null
+cp before-comfybridge/.env before-comfybridge/compose.yaml before-comfybridge/compose.override.yaml before-comfybridge/manage .
+docker compose config -q
+./manage start
+./manage status
+```
