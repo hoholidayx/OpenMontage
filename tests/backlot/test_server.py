@@ -246,6 +246,22 @@ class TestBacklotPerformanceBudgets:
 class TestFindingsFixes:
     """Regression tests for dogfood findings F-03 (thumb video fallback)."""
 
+    def test_short_clip_poster(self, client, projects_root):
+        import shutil
+        import subprocess
+
+        if not shutil.which("ffmpeg"):
+            pytest.skip("ffmpeg required for real poster extraction")
+        clip = _make_project(projects_root, "short") / "assets/video/clip.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=24",
+                        "-frames:v", "5", "-c:v", "mpeg4", str(clip)], check=True)
+        poster = client.get("/thumb/short/assets/video/clip.mp4")
+        assert poster.status_code == 200
+        assert poster.headers["content-type"] == "image/jpeg"
+        with Image.open(io.BytesIO(poster.content)) as img:
+            assert img.format == "JPEG"
+            assert img.getpixel((0, 0))[0] > 200
+
     def test_thumb_never_serves_raw_video_bytes(self, client, projects_root):
         p = _make_project(projects_root, "vid")
         fake_video = p / "renders" / "final.mp4"

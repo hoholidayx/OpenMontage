@@ -379,14 +379,20 @@ def _thumbnail_for(source: Path, width: int) -> Optional[Path]:
         tmp = THUMB_CACHE_DIR / f"{key}.{uuid.uuid4().hex[:8]}.tmp.jpg"
         if is_video:
             import subprocess
-            result = subprocess.run(
-                ["ffmpeg", "-y", "-loglevel", "error", "-ss", "1.5",
-                 "-format_whitelist", "mov,matroska", "-protocol_whitelist", "file",
-                 "-i", str(source), "-frames:v", "1",
-                 "-vf", f"scale={width}:-2", str(tmp)],
-                capture_output=True, timeout=30,
-            )
-            if result.returncode != 0 or not tmp.is_file():
+            # Seeking past EOF may fail or exit successfully without a frame.
+            # For short clips choose a representative frame from the opening.
+            for seek, extra in ((["-ss", "1.5"], ""), ([], ",thumbnail=12")):
+                result = subprocess.run(
+                    ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *seek,
+                     "-format_whitelist", "mov,matroska", "-protocol_whitelist", "file",
+                     "-i", str(source), "-frames:v", "1",
+                     "-vf", f"scale={width}:-2{extra}", str(tmp)],
+                    capture_output=True, timeout=30,
+                )
+                if result.returncode == 0 and tmp.is_file() and tmp.stat().st_size:
+                    break
+                tmp.unlink(missing_ok=True)
+            else:
                 return None
         else:
             from PIL import Image
