@@ -1,6 +1,6 @@
 # NAS 通过 ComfyBridge 生成与编辑图片
 
-**状态（2026-12-27）**　已部署在 NAS，当前仅允许发现能力。生产环境的 `COMFYBRIDGE_IMAGE_ENABLED=0`，注册表将 Provider 标记为 `degraded`，客户端禁止 `tools/call`。已验证 MCP 初始化和 `tools/list`。没有向真实 Bridge 提交任务、上传参考图或启动推理。GPU、权重、姿态节点及实际画面效果尚待授权后验收。
+**2026-12-27 · 已启用局域网图片生成。** ChatR Omni 两档、单图与双图编辑、PoseStudio 和任务恢复已完成[真实验收](comfybridge-acceptance.md)。Qwen 仅确认可发现。
 
 ## 接入位置
 
@@ -53,7 +53,7 @@ OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和
 
 ## 调用与恢复约定
 
-Agent 使用 [图片技能](../.agents/skills/comfybridge-image/SKILL.md) 和 `image_selector`。目前生产环境禁止实际调用。下面是启用后单张文生图的参数示例，项目须先由 OpenMontage 初始化。
+Agent 使用 [图片技能](../.agents/skills/comfybridge-image/SKILL.md) 和 `image_selector`。下面是单张文生图的参数示例，项目须先由 OpenMontage 初始化。
 
 ```json
 {
@@ -74,7 +74,7 @@ Agent 使用 [图片技能](../.agents/skills/comfybridge-image/SKILL.md) 和 `i
 
 ## NAS 配置
 
-[Compose 覆盖文件](compose.providers.yaml) 同时管理 Breeze 与图片配置。镜像 `openmontage:nas-15f5462` 已在 NAS 本机构建并运行。
+[Compose 覆盖文件](compose.providers.yaml) 同时管理 Breeze、图片与视频。以下是 NAS 当前图片配置，仓库模板的生成开关默认为关闭。
 
 ```dotenv
 OPENMONTAGE_IMAGE_TOOL=comfybridge_image
@@ -83,7 +83,7 @@ COMFYBRIDGE_IMAGE_MODEL=chatr-omni
 COMFYBRIDGE_IMAGE_PRESET=fast
 COMFYBRIDGE_STATE_DIR=/data/comfybridge
 COMFYBRIDGE_IMAGE_CONCURRENCY=1
-COMFYBRIDGE_IMAGE_ENABLED=0
+COMFYBRIDGE_IMAGE_ENABLED=1
 ```
 
 沿用 [TTS 选择器](../tools/audio/tts_selector.py) 的部署限定方式，统一约束图片候选、排名、估价和回退。未设置限定时保留上游行为。NAS 遇到配置缺失、服务不可用或路由冲突时停止，禁止切换云端、图库或原始 ComfyUI。端点只取部署配置，禁用环境代理和重定向。HTTP 仅限可信局域网。
@@ -105,12 +105,14 @@ docker compose exec -T backlot python - < src/deploy/check_comfybridge.py
 | 本地离线与回归测试 | 图片、选择器、TTS、技能指针、回退名称和 Backlot 相关测试共 658 项通过 |
 | NAS 断网容器 | 56 项图片模拟测试与 28 项 Breeze 测试通过。覆盖队列拒绝、回执丢失、重启、去重、端点与文件校验 |
 | NAS 数据盘跨容器恢复 | 两个断网容器共用临时目录。模拟提交时中断，第二个容器沿用原 UUID 续查，校验并原子保存测试 PNG，确认 Backlot 完成事件。临时数据已清理 |
-| NAS 运行实例 | 发现 ChatR Omni、Qwen Image 2.1、fast、quality、最多 10 张参考图及 pose_control。图片目录无任务，TTS 仍限定为可用的 breeze_tts，看板健康 |
-| 真实模型验收 | 未执行。待明确授权后，先用合成素材做单张 Fast 样例，随后验证 Quality、单图与多图编辑、姿态证据、任务恢复、看板、资产清单、checkpoint 和资源占用 |
+| NAS 首次部署（仅发现） | 发现 ChatR Omni、Qwen Image 2.1、fast、quality、最多 10 张参考图及 pose_control。图片目录无任务，TTS 仍限定为可用的 breeze_tts，看板健康 |
+| 真实模型 | 6 张 512×512 PNG，包含两次姿态控制，两次均确认生效。详见[真实验收](comfybridge-acceptance.md)。 |
 
 只有明确允许真实模型验收后，才将 NAS 的 `compose.override.yaml` 中 `COMFYBRIDGE_IMAGE_ENABLED` 设为字符串 `"1"`，校验 Compose 并通过 `./manage start` 重建容器。该开关只从部署环境读取。关闭时设回 `"0"` 并重建。切换前先核实在途任务，重建容器不会取消已由 Bridge 受理的任务。
 
-## 回滚
+## 历史版本回滚
+
+当前部署请优先参照[真实验收回滚说明](comfybridge-acceptance.md#关闭生成及回滚)。下列步骤仅用于撤销该 Provider 的首次引入。
 
 保留数据盘项目、语音、任务库与快照。排空在途任务并另存当前配置后，可恢复仅有 Python TTS 的前一版镜像及原 Compose 文件。
 

@@ -1,6 +1,6 @@
 # NAS 通过 ComfyBridge 生成视频
 
-**2026-12-27 · 已在 NAS 部署，仅开放能力发现。** [纯 Python Provider](../tools/video/comfybridge_video.py) 已注册并固定到视频选择器。当前镜像为 `openmontage:nas-283b3a0`。通过本地模拟测试和 NAS 断网验收，实际 Bridge 只执行握手、工具清单及视频能力查询。未上传素材、提交真实任务或调用模型。
+**2026-12-27 · 已启用局域网视频生成。** [纯 Python Provider](../tools/video/comfybridge_video.py) 已固定到视频选择器。Omni 五种输入模式、帧数对齐、DWD 静音和任务恢复已完成[真实验收](comfybridge-acceptance.md)。
 
 ## 接入决策
 
@@ -87,7 +87,7 @@ Mini 上的 Agent → SSH → NAS Docker → video_selector → comfybridge_vide
 
 ```dotenv
 OPENMONTAGE_VIDEO_TOOL=comfybridge_video
-COMFYBRIDGE_VIDEO_ENABLED=0
+COMFYBRIDGE_VIDEO_ENABLED=1
 COMFYBRIDGE_VIDEO_MODEL=minimax-h3-omni
 COMFYBRIDGE_VIDEO_CONCURRENCY=1
 ```
@@ -133,12 +133,14 @@ docker compose exec -T backlot python - < src/deploy/check_comfybridge.py
 | 本地 | [62 项视频测试](../tests/tools/test_comfybridge_video.py) 使用回环模拟服务和合成 MP4。加上选择器、图片、Breeze、技能、回退及 Backlot 回归，最终 741 项通过。 |
 | NAS 镜像 | NAS 独立检出构建 amd64 镜像，UID 1000、GID 100，容器禁用外部网络。视频 62、图片 56、Breeze 28，共 146 项通过。 |
 | 数据盘恢复 | 两个断网容器共用临时数据目录。模拟受理后进程退出，第二个容器在移除原图后按原键找回任务，未重提，校验并原子发布 64×64、24 fps、22 帧无音轨合成 MP4。已清理临时数据。 |
-| 运行实例 | 只读确认 Omni 五种模式、DWD 三种模式。两个开关均关闭，正式 Bridge 状态目录为空，Breeze 可用，Backlot 在 NAS 和 Mini 健康检查通过。 |
-| 真实模型 | 尚未验收。获授权后用合成首帧验证短片、音轨和 Backlot 播放，随后分项检查其他模式、恢复、耗时与资源占用。 |
+| 首次部署（仅发现） | 只读确认 Omni 五种模式、DWD 三种模式。两个开关均关闭，正式 Bridge 状态目录为空，Breeze 可用，Backlot 在 NAS 和 Mini 健康检查通过。 |
+| 真实模型 | 7 条短片，含 6 条 Omni 有声和 1 条 DWD 静音。详见[真实验收](comfybridge-acceptance.md)。 |
 
 **既有并发问题**　单独重复 Breeze 的 `test_service_lock_rechecks_shared_segment` 时，本机偶发 `sqlite3.OperationalError: database is locked`。已在接入视频前的 `044fbce` 独立复现，发生在 [Breeze 任务库初始化](../tools/_breeze/jobs.py) 时。此次未改动 TTS。视频任务库单独存放，获取排他锁后才打开 SQLite。
 
-## 回滚
+## 历史版本回滚
+
+当前部署请优先参照[真实验收回滚说明](comfybridge-acceptance.md#关闭生成及回滚)。下列步骤仅用于撤销该 Provider 的首次引入。
 
 排空任务，另存当前配置，恢复部署前保留的镜像和配置。保留私有任务库、输入快照及项目成片。旧镜像没有视频路由限制，回滚期间暂停视频调用。
 

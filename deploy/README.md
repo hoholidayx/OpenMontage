@@ -11,13 +11,11 @@
 
 第二阶段已启用 [Studio Breeze 按需启动与 HTTP 直连](tts.md)。管理脚本自动加载同目录的 `compose.override.yaml`，升级时保留并备份此文件。
 
-## 图片接入
+## 图片和视频接入
 
-[ComfyBridge 图片 Provider](comfybridge-image-plan.md) 已部署为仅发现模式。共享的 [Compose 覆盖文件](compose.providers.yaml) 保留 Studio TTS，并将图片选择器限定为本地 Bridge。默认关闭实际生图。使用 [只读检查](check_comfybridge.py) 验证连通性，无需提交图片任务。
+NAS 运行配置已启用[图片](comfybridge-image-plan.md)和[视频](comfybridge-video-plan.md)，两个选择器各自固定到局域网 ComfyBridge，并发各为 1。保留 Studio Breeze。仓库中的 [Compose 模板](compose.providers.yaml) 仍默认关闭生成，升级时保留 NAS 的运行覆盖文件。[只读检查](check_comfybridge.py) 只做握手、工具清单和视频能力 GET。
 
-## 视频接入
-
-[纯 Python 视频 Provider](comfybridge-video-plan.md) 已在 NAS 部署为仅发现模式。`video_selector` 固定使用 `comfybridge_video`，默认 Omni，按需显式选择 DWD。视频与图片的生成开关相互独立，均为关闭状态。共享检查脚本只执行 MCP 握手、工具清单和视频能力 GET，不会调用生成工具。详见[输入与恢复说明](../.agents/skills/comfybridge-video/SKILL.md)和[部署与回滚](comfybridge-video-plan.md#部署与只读检查)。
+[真实验收、样例及回滚](comfybridge-acceptance.md) 记录了 6 张图片和 7 段短片的测试结果。[打开 NAS 验收看板](http://192.168.31.250:4750/p/bridge-test-20261227)。
 
 ## 构建与发布
 
