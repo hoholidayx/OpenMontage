@@ -18,13 +18,7 @@ from tools.base_tool import ToolStatus
 
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
-    runtime = tmp_path / "pi"
-    runtime.mkdir()
-    (runtime / "src").mkdir()
-    (runtime / "node_modules/typebox").mkdir(parents=True)
-    (runtime / "node_modules/typebox/package.json").touch()
-    for name in ("speech", "store", "request", "audio", "startup", "adapters", "config"):
-        (runtime / "src" / f"{name}.ts").touch()
+    runtime = tmp_path
     backend = {
         "model": "test-breeze", "baseURL": "http://127.0.0.1:8002/v1", "adapter": "breeze-mlx",
         "speed": "local", "ensureStarted": True,
@@ -36,13 +30,13 @@ def studio(tmp_path, monkeypatch):
     root.mkdir()
     monkeypatch.setattr(breeze_tts, "PROJECTS_DIR", root)
     monkeypatch.setenv("OPENMONTAGE_TTS_TOOL", "breeze_tts")
-    monkeypatch.setenv("BREEZE_RUNTIME", str(runtime))
+    monkeypatch.setenv("BREEZE_CONFIG", str(runtime / "config.json"))
     monkeypatch.setenv("BREEZE_STATE_DIR", str(tmp_path))
     return {"text": "你好", "output_path": str(root / "sample/assets/audio/a.wav"), "seed": 42}
 
 
 def test_unconfigured(monkeypatch):
-    monkeypatch.delenv("BREEZE_RUNTIME", raising=False)
+    monkeypatch.delenv("BREEZE_CONFIG", raising=False)
     assert BreezeTTS().get_status() == ToolStatus.UNAVAILABLE
 
 
@@ -51,7 +45,7 @@ def test_selector_is_pinned(studio, monkeypatch):
     selector = TTSSelector()
     assert selector.fallback_tools == ["breeze_tts"]
     assert not selector.execute({**studio, "preferred_provider": "openai"}).success
-    monkeypatch.delenv("BREEZE_RUNTIME")
+    monkeypatch.delenv("BREEZE_CONFIG")
     assert not selector.execute(studio).success
     assert selector.get_status() == ToolStatus.UNAVAILABLE
 
@@ -62,27 +56,13 @@ def test_selector_is_pinned(studio, monkeypatch):
     {"ref_audio": "file"}, {"timestamps": True}, {"output_path": "/outside.wav"},
 ])
 def test_invalid_inputs_do_not_submit(studio, override, monkeypatch):
-    monkeypatch.setattr(breeze_tts.subprocess, "run", lambda *a, **kw: pytest.fail("submitted"))
+    monkeypatch.setattr(breeze_tts.jobs, "run", lambda *a, **kw: pytest.fail("submitted"))
     result = BreezeTTS().execute({**studio, **override})
     assert not result.success and not result.artifacts
 
 
 @pytest.fixture
 def speech_server(studio, monkeypatch):
-    source = Path(os.getenv("TEST_PI_SPEECH", ".runtime/pi-speech"))
-    if not (source / "src/store.ts").is_file():
-        pytest.skip("set TEST_PI_SPEECH to the pinned Pi client checkout with typebox installed")
-    root = Path(os.environ["BREEZE_RUNTIME"])
-    for name in ("src", "node_modules", "package.json"):
-        if name == "node_modules":
-            (root / "node_modules/typebox/package.json").unlink()
-            (root / "node_modules/typebox").rmdir()
-            (root / name).rmdir()
-        if name == "src":
-            for file in (root / name).iterdir():
-                file.unlink()
-            (root / name).rmdir()
-        (root / name).symlink_to((source / name).resolve())
     requests = []
     audio = io.BytesIO()
     with wave.open(audio, "wb") as wav:
@@ -104,7 +84,7 @@ def speech_server(studio, monkeypatch):
             self.wfile.write(b"truncated" if body["input"] == "bad" else audio.getvalue())
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        config_path = root / "config.json"
+        config_path = Path(os.environ["BREEZE_CONFIG"])
         config = json.loads(config_path.read_text())
         config["backends"]["studio"]["baseURL"] = f"http://127.0.0.1:{server.server_port}/v1"
         config_path.write_text(json.dumps(config))
@@ -151,13 +131,13 @@ def test_symlink_escape_and_wrong_operation_fail_before_dispatch(studio, tmp_pat
     project = tmp_path / "projects" / "sample"
     project.mkdir()
     (project / "assets").symlink_to(tmp_path, target_is_directory=True)
-    monkeypatch.setattr(breeze_tts.subprocess, "run", lambda *a, **kw: pytest.fail("submitted"))
+    monkeypatch.setattr(breeze_tts.jobs, "run", lambda *a, **kw: pytest.fail("submitted"))
     assert not BreezeTTS().execute(studio).success
     assert not BreezeTTS().execute({**studio, "operation": "rank"}).success
 
 
 def test_external_origin_is_unavailable(studio):
-    path = Path(os.environ["BREEZE_RUNTIME"]) / "config.json"
+    path = Path(os.environ["BREEZE_CONFIG"])
     path.write_text(path.read_text().replace("127.0.0.1", "example.org"))
     assert BreezeTTS().get_status() == ToolStatus.UNAVAILABLE
     assert TTSSelector().get_status() == ToolStatus.UNAVAILABLE
@@ -176,3 +156,131 @@ def test_seeded_segment_reused_for_local_speed(studio, speech_server):
     assert faster.data["job_id"] != first.data["job_id"]
     assert 0 < faster.data["audio_duration_seconds"] < first.data["audio_duration_seconds"]
     assert len(speech_server) == 2
+
+
+def test_only_refused_connection_starts_studio(monkeypatch):
+    from tools._breeze import studio as client
+
+    calls = []
+    states = iter([False, True, True])
+    monkeypatch.setattr(client, "_ready", lambda *_: next(states))
+    monkeypatch.setattr(client.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    for _ in range(2):
+        client.ensure_ready("http://127.0.0.1:8002/v1")
+    assert len(calls) == 1
+    assert calls[0][0] == "/usr/bin/ssh" and "StrictHostKeyChecking=yes" in calls[0]
+    assert calls[0][-2:] == ["127.0.0.1", "cd ~/workspace/tts-runtime && "
+                             "TTS_HOST=127.0.0.1 TTS_PORT=8002 .venv/bin/python studio/service.py start"]
+
+
+@pytest.mark.parametrize("problem", [TimeoutError, KeyError, ValueError])
+def test_preflight_failure_never_starts_or_posts(studio, monkeypatch, problem):
+    from tools._breeze import studio as client
+
+    def fail(*args):
+        raise problem
+
+    monkeypatch.setattr(client, "_ready", fail)
+    monkeypatch.setattr(client.subprocess, "run", lambda *a, **kw: pytest.fail("SSH"))
+    monkeypatch.setattr(client, "synthesize", lambda *a: pytest.fail("POST"))
+    result = BreezeTTS().execute(studio)
+    assert not result.success and result.data["state"] == "failed"
+
+
+def test_text_and_seed_survive_splitting(studio):
+    from tools._breeze.request import make_plan, segment_text
+
+    text = "  章节一。\r\n\n[轻声]" + "雨停了，树上的雨滴落到了地上。"*27 + "\n" + "再"*98 + "[笑]。🌿\n最后一句。  "
+    backend = breeze_tts._settings()[1]
+    plan = make_plan(backend, {"voice": "demo", "text": text, "seed": 44})
+    pieces = list(segment_text(plan))
+    assert "".join(pieces) == text and pieces[0] == "  章节一。\r\n\n"
+    assert any("[笑]" in p for p in pieces)
+    assert any(p["params"]["max_tokens"] > 375 for p in plan["segments"])
+    assert [p["params"]["seed"] for p in plan["segments"]] == list(range(44, 44 + len(pieces)))
+
+
+@pytest.mark.parametrize("persisted", [True, False])
+def test_interrupt_after_post(studio, speech_server, monkeypatch, persisted):
+    from tools._breeze import jobs
+
+    save, synth = jobs._save, jobs.studio.synthesize
+
+    def interrupt(db, task):
+        if task["index"] == 1:
+            raise KeyboardInterrupt
+        save(db, task)
+
+    def lose_reply(*args):
+        synth(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if persisted:
+            patch.setattr(jobs, "_save", interrupt)
+        else:
+            patch.setattr(jobs.studio, "synthesize", lose_reply)
+        with pytest.raises(KeyboardInterrupt):
+            BreezeTTS().execute(studio)
+    result = BreezeTTS().execute(studio)
+    assert result.success is persisted
+    assert result.data["state"] == ("completed" if persisted else "uncertain")
+    assert len(speech_server) == 2
+
+
+def test_duplicate_calls_share_one_post(studio, speech_server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: BreezeTTS().execute(studio), range(4)))
+    assert all(r.success for r in results)
+    assert len({r.data["job_id"] for r in results}) == 1
+    assert len(speech_server) == 2
+
+
+def test_service_lock_rechecks_shared_segment(studio, speech_server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda i: BreezeTTS().execute(
+            {**studio, "output_path": str(Path(studio["output_path"]).with_name(f"{i}.wav"))}
+        ), range(4)))
+    assert all(r.success for r in results)
+    assert len({r.data["job_id"] for r in results}) == 4
+    assert len(speech_server) == 2
+
+
+def test_blocked_assembly_resumes_after_repair(studio, speech_server, monkeypatch):
+    from tools._breeze import audio
+
+    def fail(*args):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audio, "publish", fail)
+        first = BreezeTTS().execute(studio)
+    assert not first.success and first.data["state"] == "blocked"
+    second = BreezeTTS().execute(studio)
+    assert second.success and second.data["job_id"] == first.data["job_id"]
+    assert len(speech_server) == 2
+
+
+def test_no_node_or_pi_and_no_new_seed_on_resume(studio, speech_server, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    del studio["seed"]
+    first = BreezeTTS().execute(studio)
+    again = BreezeTTS().execute(studio)
+    assert first.success and again.success and first.seed == again.seed
+    assert again.from_cache and len(speech_server) == 2
+
+
+def test_bad_audio_rejected():
+    from tools._breeze.audio import Audio, decode
+
+    wav = Audio(24000, 1, b"\x01\x01" * 12000).encode()
+    for invalid in (wav + wav, wav[:-1], Audio(24000, 1, bytes(24000)).encode(),
+                    Audio(24000, 1, b"\x01\x01" * 1920).encode()):
+        with pytest.raises(ValueError):
+            decode(invalid, 375)
+    with pytest.raises(ValueError):
+        decode(wav, 7)

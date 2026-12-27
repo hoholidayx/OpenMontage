@@ -16,8 +16,8 @@ OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和
 | 层次 | 已部署的 Studio Breeze | 拟接入的 ComfyBridge 图片 |
 | --- | --- | --- |
 | OpenMontage 入口 | `tts_selector` → [BreezeTTS(BaseTool)](../tools/audio/breeze_tts.py) | [image_selector](../tools/graphics/image_selector.py) → `ComfyBridgeImage(BaseTool)` |
-| 客户端 | Python 调用 [Node 入口](../tools/audio/breeze_tts.mjs)，直接复用 Pi 语音模块的分段、缓存、租约和按需启动 | Python 使用已有的 requests、Pillow 和标准库 SQLite，按 Pi 图片插件的协议及恢复规则实现 |
-| 远端任务 | NAS 本地 Pi 任务号。必要时 SSH 启动 Studio，HTTP 同步取 WAV | Bridge 提供可续查的远端任务号，按 MCP 回执取 PNG |
+| 客户端 | [Python 客户端](../tools/_breeze/) 封装分段、缓存、按需启动和 HTTP 调用，兼容旧任务库 | Python 使用已有的 requests、Pillow 和标准库 SQLite，按 Pi 图片插件的协议及恢复规则实现 |
+| 远端任务 | NAS 本地 SQLite 任务号。必要时 SSH 启动 Studio，HTTP 同步取 WAV | Bridge 提供可续查的远端任务号，按 MCP 回执取 PNG |
 
 两个入口都遵循 Python [BaseTool 和 ToolResult](../tools/base_tool.py) 契约。图片接入选择 Python 直连，便于保留 Bridge 返回的姿态执行证据，也无需在 NAS 加载 Pi 会话、Bot 配置、Markdown 投递或其他图片后端。保留[现有语音部署](tts.md)。
 

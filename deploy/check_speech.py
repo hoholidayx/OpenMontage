@@ -1,5 +1,6 @@
 """Explicit NAS integration test. A cache miss synthesizes one local demo phrase."""
 
+import argparse
 import hashlib
 import json
 import subprocess
@@ -10,6 +11,9 @@ from tools.tool_registry import registry
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", action="store_true", help="Use a separate sample for Python migration")
+    args = parser.parse_args()
     registry.discover()
     selector = registry.get("tts_selector")
     if selector.fallback_tools != ["breeze_tts"]:
@@ -23,6 +27,9 @@ def main():
         "voice": "demo", "instructions": "自然、平静地讲述。", "seed": 44,
         "output_path": str(output), "sample_mode": True,
     }
+    if args.native:
+        output = output.with_name("native.wav")
+        inputs.update(text="微风吹过湖面，远处传来清脆的鸟鸣。", seed=45, output_path=str(output))
     prior = None
     for attempt in range(2):
         result = selector.execute(inputs)

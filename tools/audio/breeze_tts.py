@@ -1,4 +1,4 @@
-"""Studio Breeze speech via the installed Pi speech client, without a Pi agent."""
+"""Native Studio Breeze provider. All transport and persistence stay private."""
 
 from __future__ import annotations
 
@@ -6,15 +6,15 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
+import sqlite3
 import time
 from urllib.parse import urlsplit
-import wave
 
 from jsonschema import Draft7Validator
 
 from lib.paths import PROJECTS_DIR
+from tools._breeze import jobs
+from tools._breeze.studio import SpeechError
 from tools.base_tool import (
     BaseTool, Determinism, ResourceProfile, ResumeSupport, ToolResult, ToolRuntime,
     ToolStatus, ToolTier,
@@ -22,9 +22,9 @@ from tools.base_tool import (
 
 
 def _load_settings():
-    root = Path(os.environ["BREEZE_RUNTIME"])
+    config_path = Path(os.environ["BREEZE_CONFIG"])
     state = Path(os.environ["BREEZE_STATE_DIR"])
-    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     backend = config["backends"]["studio"]
     endpoint = urlsplit(backend["baseURL"])
     host = ipaddress.IPv4Address(endpoint.hostname)
@@ -36,12 +36,14 @@ def _load_settings():
             or config["defaultBackend"] != "studio" or config["defaultVoice"] not in backend["voices"]
             or backend.get("ensureStarted") is not True):
         raise ValueError("Missing Studio settings")
-    if not all((root / "src" / f"{name}.ts").is_file() for name in
-               ("speech", "store", "request", "audio", "startup", "adapters", "config")):
-        raise ValueError("Pi speech runtime missing")
-    if (not state.is_dir() or not os.access(state, os.W_OK) or not shutil.which("node")
-            or not (root / "node_modules/typebox/package.json").is_file()):
-        raise ValueError("Missing node or writable task store")
+    for voice in backend["voices"].values():
+        if (not all(isinstance(voice[k], str) and voice[k].strip()
+                    for k in ("revision", "ref_audio", "ref_text"))
+                or not voice["ref_audio"].startswith("/") or "ref_file" in voice):
+            raise ValueError("Require registered Studio reference paths")
+    if (not state.is_dir() or not os.access(state, os.W_OK)
+            or os.name != "posix" or backend.get("speed") != "local"):
+        raise ValueError("Missing speech storage or local speed configuration")
     return config, backend
 
 
@@ -62,15 +64,15 @@ class BreezeTTS(BaseTool):
     resource_profile = ResourceProfile(network_required=True)
     resume_support = ResumeSupport.FROM_CHECKPOINT
     determinism = Determinism.SEEDED
-    # Pi owns cache identity (including voice revision and reference mapping).
+    # The private job store keys on voice revision and reference mapping.
     # Avoid the generic file cache, which cannot see these external settings.
-    dependencies = ["cmd:node", "env:BREEZE_RUNTIME", "env:BREEZE_STATE_DIR"]
-    install_instructions = "Mount the Studio Pi speech runtime and private task store. See deploy/tts.md."
+    dependencies = ["env:BREEZE_CONFIG", "env:BREEZE_STATE_DIR"]
+    install_instructions = "Mount the Studio voice configuration and private task store. See deploy/tts.md."
     agent_skills = ["breeze-tts"]
     capabilities = ["text_to_speech"]
     best_for = ["Local Mandarin narration on Mac Studio", "seeded WAV samples"]
     supports = {"native_audio": True, "voice_cloning": True, "timestamps": False}
-    side_effects = ["may start Studio speech", "persists local Pi tasks", "writes project WAV"]
+    side_effects = ["may start Studio speech", "persists local speech tasks", "writes project WAV"]
     user_visible_verification = ["Check the speaker, pronunciation and final words"]
     input_schema = {
         "type": "object",
@@ -140,28 +142,21 @@ class BreezeTTS(BaseTool):
                 raise ValueError
         except (OSError, ValueError, RuntimeError):
             return ToolResult(success=False, error="Breeze requires a project-local .wav output_path")
-        payload = {"args": args, "output": str(output), "requestId": inputs.get("request_id")}
+        # Match JSON.stringify for integral numbers in pre-migration task keys.
+        for key in ("speed", "seed"):
+            if isinstance(args.get(key), float) and args[key].is_integer():
+                args[key] = int(args[key])
         try:
-            proc = subprocess.run(
-                ["node", str(Path(__file__).with_suffix(".mjs"))],
-                input=json.dumps(payload), text=True, capture_output=True, timeout=900, check=True,
-            )
-            data = json.loads(proc.stdout)
-            elapsed = round(time.monotonic() - started, 3)
-            if data["state"] != "completed":
-                return ToolResult(success=False, data=data, error=data.get("error", data["state"]),
-                                  duration_seconds=elapsed, seed=data.get("seed"))
-            with wave.open(str(output), "rb") as wav:
-                if (wav.getsampwidth() != 2 or wav.getnframes() == 0
-                        or wav.getframerate() != data["sample_rate"] or wav.getnchannels() != data["channels"]
-                        or wav.getnframes() / wav.getframerate() != data["audio_duration_seconds"]):
-                    raise ValueError
-                wav.setpos(wav.getnframes() - 1)
-                if len(wav.readframes(1)) != wav.getnchannels() * 2:
-                    raise ValueError
-            data.update(output=str(output), provider=self.provider, format="wav")
-            return ToolResult(success=True, data=data, artifacts=[str(output)], model=data["model"],
-                              seed=data["seed"], duration_seconds=elapsed, from_cache=data["cached"])
-        except (OSError, EOFError, ValueError, KeyError, wave.Error, subprocess.SubprocessError):
-            return ToolResult(success=False, error="Breeze task or WAV verification interrupted. "
-                              "Resume with identical inputs to check the saved job.")
+            data = jobs.run(Path(os.environ["BREEZE_STATE_DIR"]), backend, args, output,
+                            inputs.get("request_id"))
+        except SpeechError as exc:
+            return ToolResult(success=False, error=str(exc), data={"state": exc.state})
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            return ToolResult(success=False, error="Check Studio configuration and private speech store.")
+        elapsed = round(time.monotonic() - started, 3)
+        if data["state"] != "completed":
+            return ToolResult(success=False, data=data, error=data.get("error", data["state"]),
+                              duration_seconds=elapsed, seed=data.get("seed"))
+        data.update(output=str(output), provider=self.provider, format="wav")
+        return ToolResult(success=True, data=data, artifacts=[str(output)], model=data["model"],
+                          seed=data["seed"], duration_seconds=elapsed, from_cache=data["cached"])

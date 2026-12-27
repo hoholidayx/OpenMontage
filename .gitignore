@@ -120,3 +120,4 @@ gfpgan/
 # NAS deployment-only speech configuration, references and SSH identity
 /pi-speech/
 /studio-ssh/
+/breeze.json

@@ -28,7 +28,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=python /opt/venv /opt/venv
 WORKDIR /opt/openmontage
 COPY --from=remotion /composer/node_modules remotion-composer/node_modules
-# Pi starts only the configured Studio service, with an optional restricted key.
+# The Python speech client starts Studio on demand using its restricted SSH key.
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
