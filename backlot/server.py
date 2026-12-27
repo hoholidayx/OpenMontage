@@ -24,8 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from backlot.state import (
     PROJECTS_DIR,
     REPO_ROOT,
-    project_path,
     load_board_state,
+    project_path,
     series_from_disk,
     summarize_project,
 )

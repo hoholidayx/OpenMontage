@@ -11,7 +11,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from lib.events import EVENTS_FILENAME, read_events
 from lib.paths import PROJECTS_DIR, REPO_ROOT  # single source of truth (env-overridable)
@@ -48,7 +48,7 @@ def project_path(project_dir: Path, path: Path) -> Optional[Path]:
         return None
 
 
-def _project_files(project_dir: Path, directory: Path, pattern: str = "*"):
+def _project_files(project_dir: Path, directory: Path, pattern: str = "*") -> Iterator[Path]:
     base = project_path(project_dir, directory)
     if base and base.is_dir():
         for path in sorted(base.glob(pattern)):
@@ -85,7 +85,7 @@ def _rel(project_dir: Path, path: Path) -> str:
 @lru_cache(maxsize=32)
 def _load_pipeline_meta(pipeline_type: Optional[str]) -> dict[str, Any]:
     """Stage order + gate flags from the manifest; graceful fallback."""
-    if pipeline_type and pipeline_type != "unknown" and re.fullmatch(r"[\w-]+", pipeline_type):
+    if isinstance(pipeline_type, str) and pipeline_type != "unknown" and re.fullmatch(r"[\w-]+", pipeline_type):
         try:
             from lib.pipeline_loader import load_pipeline
             manifest = load_pipeline(pipeline_type)
@@ -305,12 +305,10 @@ def _resolve_asset_path(project_dir: Path, raw_path: str) -> Optional[Path]:
         parts = p.parts
         if len(parts) > 2 and parts[0] == "projects":
             candidates.append(project_dir.parent / Path(*parts[1:]))
-    for c in candidates:
-        try:
-            if project_path(project_dir, c) and c.is_file():
-                return c
-        except OSError:
-            continue
+    for candidate in candidates:
+        target = project_path(project_dir, candidate)
+        if target and target.is_file():
+            return target
     return None
 
 
@@ -323,11 +321,6 @@ def _asset_entry(project_dir: Path, asset: dict) -> dict:
     """
     raw_path = asset.get("path") or ""
     resolved = _resolve_asset_path(project_dir, raw_path)
-    if resolved is not None:
-        try:
-            resolved.resolve().relative_to(Path(project_dir).resolve())
-        except (ValueError, OSError):
-            resolved = None
     file_path = resolved if resolved is not None else (project_dir / raw_path)
     exists = resolved is not None
     kind = asset.get("type") or ""
@@ -376,7 +369,7 @@ def _find_scene_snapshot(project_dir: Path, scene_id: str) -> Optional[dict]:
         return None
     try:
         for f in _project_files(project_dir, snap_dir):
-            if not f.is_file() or f.suffix.lower() not in MEDIA_IMAGE_EXT:
+            if f.suffix.lower() not in MEDIA_IMAGE_EXT:
                 continue
             stem = f.stem
             if stem == scene_id or stem.startswith(f"{scene_id}_"):
@@ -533,11 +526,10 @@ def _scan_media(project_dir: Path) -> dict[str, list[dict]]:
     music: list[dict] = []
 
     renders_dir = project_dir / "renders"
-    if renders_dir.is_dir():
-        for f in _project_files(project_dir, renders_dir):
-            if f.suffix.lower() in MEDIA_VIDEO_EXT and f.is_file():
-                renders.append({"path": _rel(project_dir, f), "size": f.stat().st_size,
-                                "mtime": f.stat().st_mtime})
+    for f in _project_files(project_dir, renders_dir):
+        if f.suffix.lower() in MEDIA_VIDEO_EXT:
+            renders.append({"path": _rel(project_dir, f), "size": f.stat().st_size,
+                            "mtime": f.stat().st_mtime})
     # Atelier heuristic: deliverables at project root.
     for f in _project_files(project_dir, project_dir, "*.mp4"):
         renders.append({"path": _rel(project_dir, f), "size": f.stat().st_size,
@@ -545,17 +537,15 @@ def _scan_media(project_dir: Path) -> dict[str, list[dict]]:
     for f in _project_files(project_dir, project_dir, "*.mp3"):
         music.append({"path": _rel(project_dir, f), "at_root": True})
     music_dir = project_dir / "assets" / "music"
-    if music_dir.is_dir():
-        for f in _project_files(project_dir, music_dir):
-            if f.suffix.lower() in MEDIA_AUDIO_EXT:
-                music.append({"path": _rel(project_dir, f)})
+    for f in _project_files(project_dir, music_dir):
+        if f.suffix.lower() in MEDIA_AUDIO_EXT:
+            music.append({"path": _rel(project_dir, f)})
 
     for dirname in ("snapshots", "verify"):
         d = project_dir / dirname
-        if d.is_dir():
-            for f in _project_files(project_dir, d):
-                if f.suffix.lower() in MEDIA_IMAGE_EXT and f.is_file():
-                    snapshots.append({"path": _rel(project_dir, f)})
+        for f in _project_files(project_dir, d):
+            if f.suffix.lower() in MEDIA_IMAGE_EXT:
+                snapshots.append({"path": _rel(project_dir, f)})
 
     renders.sort(key=lambda r: r.get("mtime", 0), reverse=True)
     return {"renders": renders, "snapshots": snapshots, "music": music}
@@ -574,11 +564,9 @@ def _find_poster(project_dir: Path, state: dict) -> Optional[str]:
     # Common image homes, in order of how representative they usually are.
     for rel_dir in ("assets/images", "assets/frames", "exports", "assets", "."):
         d = (project_dir / rel_dir) if rel_dir != "." else project_dir
-        if not d.is_dir():
-            continue
         try:
             for f in _project_files(project_dir, d):
-                if f.is_file() and f.suffix.lower() in MEDIA_IMAGE_EXT:
+                if f.suffix.lower() in MEDIA_IMAGE_EXT:
                     return _rel(project_dir, f)
         except OSError:
             continue
@@ -594,7 +582,7 @@ def _last_activity(project_dir: Path) -> float:
     latest = 0.0
     try:
         candidates = list(project_dir.glob("checkpoint_*.json"))
-        candidates.append(project_dir / "events.jsonl")
+        candidates.append(project_dir / EVENTS_FILENAME)
         art = project_dir / "artifacts"
         candidates.extend(_project_files(project_dir, art, "*.json"))
         for p in candidates:
