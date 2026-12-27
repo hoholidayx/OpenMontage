@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Place beside compose.yaml on the NAS. Never send a signal to a host PID.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+exec 9>.manage.lock
+flock -n 9 || { echo "Another operation is in progress" >&2; exit 1; }
+compose=(docker compose -f compose.yaml -p openmontage)
+endpoint=http://192.168.31.250:4750
+fail() { echo "$*" >&2; exit 1; }
+
+identify() {
+    cid=$("${compose[@]}" ps --all --quiet backlot)
+    [[ -n "$cid" ]] || return 0
+    [[ "$cid" != *$'\n'* ]] || fail "More than one Backlot container"
+    owner=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}:{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")
+    [[ "$owner" == "openmontage/backlot:$(pwd -P)" ]] || fail "Container belongs to another deployment"
+    running=$(docker inspect -f '{{.State.Running}}' "$cid")
+}
+
+record() {
+    docker inspect -f 'id={{.Id}}
+pid={{.State.Pid}}
+started={{.State.StartedAt}}
+command={{.Path}} {{json .Args}}
+image={{.Image}}
+log={{.LogPath}}' "$cid" > .backlot.state.tmp
+    mv .backlot.state.tmp .backlot.state
+    cat .backlot.state
+}
+
+verify() {
+    [[ -n "$cid" && "$running" == true ]] || fail "Backlot is stopped"
+    [[ $(docker port "$cid" 4750/tcp) == 192.168.31.250:4750 ]] || fail "Unexpected port binding"
+    [[ $(docker inspect -f '{{.State.Pid}}' "$cid") -gt 0 ]] || fail "No PID"
+    curl --noproxy '*' -fsS --max-time 5 "$endpoint/api/health" | grep -F '"app":"backlot"'
+    record
+}
+
+preflight() {
+    mountpoint -q /srv/mergerfs/storage || fail "NAS storage missing"
+    test -d /srv/mergerfs/storage/nas_workspace/openmontage/projects || fail "Project directory missing"
+    image=$("${compose[@]}" config --images)
+    docker image inspect "$image" >/dev/null || fail "Load $image before starting"
+}
+
+start_board() {
+    if [[ -z "$cid" || "$running" != true ]]; then
+        [[ -z $(ss -Hlt 'sport = :4750') ]] || fail "Port 4750 occupied"
+    fi
+    "${compose[@]}" up -d --no-build --wait --wait-timeout 60 backlot </dev/null
+    identify
+    verify
+}
+
+identify
+case "${1-}" in
+    start) preflight; start_board ;;
+    status) "${compose[@]}" ps -a backlot; verify ;;
+    stop|restart)
+        if [[ "$1" == restart ]]; then preflight; fi
+        if [[ -n "$cid" && "$running" == true ]]; then
+            [[ $(docker port "$cid" 4750/tcp) == 192.168.31.250:4750 ]] || fail "Unexpected port binding"
+            docker stop "$cid"
+        fi
+        if [[ "$1" == restart ]]; then start_board; fi ;;
+    *) fail "Usage: $0 {start|stop|restart|status}" ;;
+esac

@@ -1,0 +1,27 @@
+name: openmontage
+services:
+  backlot:
+    image: ${OPENMONTAGE_IMAGE:-openmontage:nas-dev}
+    platform: linux/amd64
+    pull_policy: never
+    user: "1000:100"
+    ports:
+      - "192.168.31.250:4750:4750"
+    environment:
+      BACKLOT_HOST: 0.0.0.0
+      BACKLOT_ALLOWED_HOSTS: ${BACKLOT_ALLOWED_HOSTS:-192.168.31.250}
+      OPENMONTAGE_PROJECTS_DIR: /data/projects
+    volumes:
+      - type: bind
+        source: /srv/mergerfs/storage/nas_workspace/openmontage/projects
+        target: /data/projects
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

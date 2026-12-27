@@ -1,0 +1,18 @@
+# Optional only. Do not install with the IP-only deployment.
+# dnsmasq: host-record=openmontage.home.arpa,192.168.31.250
+# Compose .env: BACKLOT_ALLOWED_HOSTS=192.168.31.250,openmontage.home.arpa
+server {
+    listen 80;
+    server_name openmontage.home.arpa;
+    allow 192.168.31.0/24;
+    deny all;
+    location / {
+        proxy_pass http://192.168.31.250:4750;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+    }
+}

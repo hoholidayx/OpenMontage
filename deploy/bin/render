@@ -1,0 +1,24 @@
+#!/bin/sh
+# Installed in the image as ffmpeg, hyperframes and remotion.
+set -eu
+case "${0##*/}" in
+    ffmpeg)
+        # libx264 detects affinity independently of ffmpeg's -cpucount.
+        cpu=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+        set -- taskset -c "${cpu%%[,-]*}" /usr/bin/ffmpeg -cpucount 1 "$@" ;;
+    hyperframes)
+        cli=/usr/local/lib/node_modules/hyperframes/bin/hyperframes.mjs
+        [ "${1-}" = render ] || exec node "$cli" "$@"
+        set -- node "$cli" "$@" --workers 1 ;;
+    remotion)
+        cli=/opt/openmontage/remotion-composer/node_modules/.bin/remotion
+        [ "${1-}" = render ] || exec "$cli" "$@"
+        set -- "$cli" "$@" --concurrency=1 --browser-executable="$HYPERFRAMES_BROWSER_PATH" ;;
+    *) exit 2 ;;
+esac
+# A render can invoke ffmpeg itself. Children must not wait for their parent.
+if [ "${OM_RENDER_ACTIVE-}" != 1 ]; then
+    export OM_RENDER_ACTIVE=1
+    exec flock -F /tmp/openmontage-render.lock "$@"
+fi
+exec "$@"

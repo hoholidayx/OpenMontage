@@ -1,0 +1,11 @@
+#!/bin/sh
+# Keep upstream's npx invocations offline and pin the two render entry points.
+set -eu
+case "${1-}:${2-}" in
+    --offline:hyperframes|--yes:hyperframes) shift ;;
+esac
+case "${1-}:${2-}" in
+    hyperframes:*) shift; exec hyperframes "$@" ;;
+    remotion:*) shift; exec remotion "$@" ;;
+    *) exec /usr/local/bin/npx "$@" ;;
+esac
