@@ -11,6 +11,10 @@
 
 第二阶段已启用 [Studio Breeze 按需启动与 HTTP 直连](tts.md)。管理脚本自动加载同目录的 `compose.override.yaml`，升级时保留并备份此文件。
 
+## 图片接入计划
+
+[ComfyBridge 图片生成与编辑方案](comfybridge-image-plan.md) 记录了 Pi 插件调研、NAS 路由、任务恢复与验收步骤。已从 NAS 容器读取 MCP 工具清单，图片 Provider 尚待实现。
+
 ## 构建与发布
 
 下列命令均在 NAS 上执行。独立源码检出放在 `/root/workspace/openmontage/src`，与运行配置和项目数据分开。Mini 将审查过的提交推到 fork，NAS 仅拉取已提交的版本，不需要从 Mini 传镜像或同步开发工作区。构建使用 Python 3.12、上游 Makefile 的 install-dev 目标（模拟脚本依赖 pytest）、Node 24.22.3、Remotion 的 npm ci 和固定版本 HyperFrames 0.10.78。未安装 GPU 推理栈或模型。
