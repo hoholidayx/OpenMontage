@@ -15,6 +15,10 @@
 
 [ComfyBridge 图片 Provider](comfybridge-image-plan.md) 已部署为仅发现模式。共享的 [Compose 覆盖文件](compose.providers.yaml) 保留 Studio TTS，并将图片选择器限定为本地 Bridge。默认关闭实际生图。使用 [只读检查](check_comfybridge.py) 验证连通性，无需提交图片任务。
 
+## 视频接入计划
+
+[ComfyBridge 视频接入计划](comfybridge-video-plan.md) 记录 Pi 插件调研、Omni 与 DWD 的素材约束、双 ID 恢复和 MP4 校验。已从 NAS 只读确认部署能力，视频 Provider 尚未实现。
+
 ## 构建与发布
 
 下列命令均在 NAS 上执行。独立源码检出放在 `/root/workspace/openmontage/src`，与运行配置和项目数据分开。Mini 将审查过的提交推到 fork，NAS 仅拉取已提交的版本，不需要从 Mini 传镜像或同步开发工作区。构建使用 Python 3.12、上游 Makefile 的 install-dev 目标（模拟脚本依赖 pytest）、Node 24.22.3、Remotion 的 npm ci 和固定版本 HyperFrames 0.10.78。未安装 GPU 推理栈或模型。
