@@ -3,12 +3,21 @@
 > How to choose between image generation and stock providers, and how to use each effectively.
 > Supplements the existing `image-gen-usage.md` (which covers FLUX prompting in depth).
 
+## Local ComfyBridge deployments
+
+When the operator pins `OPENMONTAGE_IMAGE_TOOL=comfybridge_image`, use the registry's
+`image_selector` and read [the ComfyBridge skill](../../.agents/skills/comfybridge-image/SKILL.md).
+Discovery-only mode reports degraded. Stop when disabled or blocked. The fallback
+suggestions below apply only to unrestricted deployments. Keep project references on
+the configured LAN endpoint and resume with the same task inputs after an interruption.
+
 ## Provider Landscape
 
 ### Generation Providers (AI creates the image)
 
 | Tool | Provider | Cost | Speed | Best For |
 |------|----------|------|-------|----------|
+| `comfybridge_image` | ComfyBridge MCP | Local | Queue dependent | ChatR Omni, Qwen UNI, ordered edits, explicit pose guidance |
 | `flux_image` | FLUX 2 Pro via fal.ai | ~$0.03-0.05 | ~5-10s | Photorealism, general purpose, workhorse |
 | `grok_image` | Grok Imagine Image (xAI) | $0.02/output + $0.002/input edit image | ~5-15s | Image edits, style transfer, multi-image compositing |
 | `openai_image` | GPT Image 2 (OpenAI) | ~$0.01-0.21 | ~5-15s | Complex instructions, text in images, multi-element |

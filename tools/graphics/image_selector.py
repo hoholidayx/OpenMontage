@@ -19,6 +19,7 @@ don't define them keep the static behaviour):
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from tools.base_tool import (
@@ -221,6 +222,9 @@ class ImageSelector(BaseTool):
                 "items": {"type": "object"},
                 "description": "Optional provenance metadata for custom workflow dependencies.",
             },
+            "preset": {"type": "string", "description": "Provider preset, such as fast or quality."},
+            "pose_control": {"type": "boolean", "description": "Require explicit pose guidance."},
+            "poll_timeout": {"type": "number", "description": "Maximum wait for a resumable job in seconds."},
             "output_path": {"type": "string"},
         },
     }
@@ -230,10 +234,11 @@ class ImageSelector(BaseTool):
         from tools.tool_registry import registry
 
         registry.ensure_discovered()
+        pin = os.getenv("OPENMONTAGE_IMAGE_TOOL", "").strip()
         return [
             t
             for t in registry.get_by_capability("image_generation")
-            if t.name != self.name
+            if t.name != self.name and (not pin or t.name == pin)
         ]
 
     @property
@@ -321,8 +326,9 @@ class ImageSelector(BaseTool):
         adapted.pop("preferred_tool", None)
         adapted.pop("hosting_provider", None)
 
-        # Pass through generation params only to tools that accept them.
-        if hasattr(tool, "input_schema"):
+        # Providers with strict validation must see unsupported controls and reject
+        # them before submitting, especially when editing private reference images.
+        if hasattr(tool, "input_schema") and not getattr(tool, "strict_inputs", False):
             props = dict(tool.input_schema.get("properties", {}))
             accepts_image = getattr(tool, "accepts_image_input", None)
             if accepts_image is not None and accepts_image(adapted):
@@ -468,6 +474,11 @@ class ImageSelector(BaseTool):
     ) -> list[BaseTool]:
         from tools.provider_routing import filter_explicit_route
 
+        if os.getenv("OPENMONTAGE_IMAGE_TOOL", "").strip():
+            preferred = inputs.get("preferred_provider", "auto")
+            allowed = inputs.get("allowed_providers") or []
+            candidates = [t for t in candidates if preferred in ("auto", t.provider)
+                          and (not allowed or t.provider in allowed)]
         candidates = filter_explicit_route(inputs, candidates)
         exact_model = inputs.get("model")
         if exact_model:
