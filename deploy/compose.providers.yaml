@@ -10,6 +10,10 @@ services:
       COMFYBRIDGE_IMAGE_CONCURRENCY: "1"
       # Discovery only. No MCP tool calls until explicitly enabled by the operator.
       COMFYBRIDGE_IMAGE_ENABLED: "0"
+      OPENMONTAGE_VIDEO_TOOL: comfybridge_video
+      COMFYBRIDGE_VIDEO_MODEL: minimax-h3-omni
+      COMFYBRIDGE_VIDEO_CONCURRENCY: "1"
+      COMFYBRIDGE_VIDEO_ENABLED: "0"
       OPENMONTAGE_TTS_TOOL: breeze_tts
       BREEZE_CONFIG: /run/secrets/breeze.json
       BREEZE_STATE_DIR: /data/speech

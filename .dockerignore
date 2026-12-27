@@ -8,6 +8,7 @@
 !tools/**
 !.agents/skills/breeze-tts/SKILL.md
 !.agents/skills/comfybridge-image/SKILL.md
+!.agents/skills/comfybridge-video/SKILL.md
 !pipeline_defs/**
 !styles/**
 !scripts/**

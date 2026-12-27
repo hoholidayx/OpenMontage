@@ -6,6 +6,8 @@ import time
 
 from lib.paths import PROJECTS_DIR
 from tools._comfybridge import client, image
+from tools._comfybridge.video import resolve
+from tools._comfybridge.video_client import VideoClient
 from tools.tool_registry import registry
 
 
@@ -24,6 +26,16 @@ def main():
     with closing(client.Client(config, time.monotonic() + 15)) as probe:
         schema = probe.catalog()
     image.validate(schema, dict(model=config.model, preset=config.preset, size="auto", prompt="probe"), 0)
+    video_config = client.settings(PROJECTS_DIR, video=True)
+    video = registry.get("comfybridge_video")
+    if not video_config or registry.get("video_selector").fallback_tools != [video.name]:
+        raise SystemExit("Video configuration missing or selector not pinned")
+    # The default discovery-only client uses GET even when generation is enabled.
+    with closing(VideoClient(video_config, time.monotonic() + 15)) as probe:
+        caps = probe.capabilities()
+    resolve(dict(args={"model": video_config.model}, mode="first_frame", roles=["first_frame"]), caps)
+    print(json.dumps(dict(video=video.name, status=video.get_status().value, enabled=video_config.enabled,
+                          models={k: sorted(v["modes"]) for k, v in caps["models"].items()})))
     print(json.dumps(dict(tool=tool.name, status=tool.get_status().value, enabled=config.enabled,
                           models=schema["model"]["enum"], presets=schema["preset"]["enum"],
                           max_references=schema.get("images", {}).get("maxItems"),

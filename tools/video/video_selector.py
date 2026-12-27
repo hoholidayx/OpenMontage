@@ -132,8 +132,11 @@ class VideoSelector(BaseTool):
                 "default": "16:9",
                 "description": "Video aspect ratio. Passed through to the selected provider.",
             },
+            "frames": {"type": "integer", "minimum": 1},
+            "generate_audio": {"type": "boolean"},
+            "poll_timeout": {"type": "number", "exclusiveMinimum": 0},
             "duration": {
-                "type": "string",
+                "type": ["string", "number"],
                 "description": "Duration hint (e.g., '5', '10'). Passed through to the selected provider.",
             },
             "reference_image_path": {
@@ -309,10 +312,11 @@ class VideoSelector(BaseTool):
         from tools.tool_registry import registry
 
         registry.ensure_discovered()
+        pin = os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip()
         return [
             t
             for t in registry.get_by_capability("video_generation")
-            if t.name != self.name
+            if t.name != self.name and (not pin or t.name == pin)
         ]
 
     @property
@@ -322,7 +326,8 @@ class VideoSelector(BaseTool):
         See :meth:`fallback_tools_for` for the input-aware form used during
         routing, which drops ``image_selector`` for motion-required briefs.
         """
-        return [t.name for t in self._providers()] + ["image_selector"]
+        tools = [t.name for t in self._providers()]
+        return tools if os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip() else tools + ["image_selector"]
 
     #: one first-frame image and no operation means image_to_video; without this the
     #: call scored as text_to_video and an image-only provider was filtered out
@@ -330,6 +335,14 @@ class VideoSelector(BaseTool):
 
     @classmethod
     def _with_operation(cls, inputs: dict[str, object]) -> dict[str, object]:
+        if not inputs.get("operation") and (
+            os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip() == "comfybridge_video"
+            or inputs.get("preferred_tool") == "comfybridge_video"
+        ):
+            if inputs.get("reference_image_paths"):
+                return {**inputs, "operation": "reference_to_video"}
+            if inputs.get("last_image_path"):
+                return {**inputs, "operation": "image_to_video"}
         if inputs.get("operation") or not any(inputs.get(k) for k in cls._FIRST_FRAME_KEYS):
             return inputs
         return {**inputs, "operation": "image_to_video"}
@@ -346,7 +359,7 @@ class VideoSelector(BaseTool):
         """
         tools = [t.name for t in self._providers()]
         operation = self._with_operation(inputs).get("operation", "text_to_video")
-        if operation in self.MOTION_REQUIRED_OPERATIONS:
+        if os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip() or operation in self.MOTION_REQUIRED_OPERATIONS:
             return tools
         return tools + ["image_selector"]
 
@@ -409,6 +422,12 @@ class VideoSelector(BaseTool):
         task_context = self._prepare_task_context(inputs)
         tool, score = self._select_best_tool(inputs, candidates, task_context)
         if tool is None:
+            if os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip() == "comfybridge_video":
+                return ToolResult(
+                    success=False,
+                    error="ComfyBridge video is disabled, unavailable or incompatible with "
+                          "the requested route, model, audio or image guides. No fallback allowed.",
+                )
             operation = inputs.get("operation", "text_to_video")
             return ToolResult(
                 success=False,
@@ -561,6 +580,12 @@ class VideoSelector(BaseTool):
     @staticmethod
     def _rank_inputs(inputs: dict[str, object]) -> dict[str, object]:
         rank_inputs = dict(inputs)
+        if not inputs.get("target_operation") and (
+            os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip() == "comfybridge_video"
+            or inputs.get("preferred_tool") == "comfybridge_video"
+        ):
+            rank_inputs.pop("operation", None)
+            return VideoSelector._with_operation(rank_inputs)
         rank_inputs["operation"] = inputs.get("target_operation", "text_to_video")
         return rank_inputs
 
@@ -599,7 +624,14 @@ class VideoSelector(BaseTool):
     ) -> list[BaseTool]:
         from tools.provider_routing import filter_explicit_route
 
+        if os.getenv("OPENMONTAGE_VIDEO_TOOL", "").strip():
+            preferred = inputs.get("preferred_provider", "auto")
+            allowed = inputs.get("allowed_providers") or []
+            candidates = [t for t in candidates if preferred in ("auto", t.provider)
+                          and (not allowed or t.provider in allowed)]
         candidates = filter_explicit_route(inputs, candidates)
+        candidates = [t for t in candidates if not hasattr(t, "accepts_video_input")
+                      or t.accepts_video_input(inputs)]
         exact_model = inputs.get("model")
         if exact_model:
             model_matches = [

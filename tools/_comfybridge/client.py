@@ -14,6 +14,8 @@ import uuid
 import requests
 
 VERSION = "2025-11-25"
+VIDEO_TOOLS = {"video_capabilities", "video_submit", "video_status", "video_result"}
+VIDEO_MODELS = ("minimax-h3-omni", "minimax-h3-dwd")
 IMAGE_TOOLS = {"image_submit", "image_status", "image_result"}
 MODELS = ("chatr-omni", "qwen-image-2.1")
 PRESETS = ("fast", "quality")
@@ -39,31 +41,44 @@ class Settings:
     model: str
     preset: str
     enabled: bool
+    kind: str = "image"
 
 
-def settings(projects):
+def settings(projects, *, video=False):
     try:
         url = os.environ["COMFYBRIDGE_MCP_URL"]
         parsed = urlsplit(url)
         host = ipaddress.IPv4Address(parsed.hostname)
         root = Path(os.environ["COMFYBRIDGE_STATE_DIR"]).resolve(strict=True)
-        model = os.getenv("COMFYBRIDGE_IMAGE_MODEL", MODELS[0])
-        preset = os.getenv("COMFYBRIDGE_IMAGE_PRESET", PRESETS[0])
+        kind = "video" if video else "image"
+        prefix = f"COMFYBRIDGE_{kind.upper()}_"
+        models = VIDEO_MODELS if video else MODELS
+        model = os.getenv(prefix + "MODEL", models[0])
+        preset = "" if video else os.getenv(prefix + "PRESET", PRESETS[0])
         if (not parsed.port or url != f"http://{host}:{parsed.port}/mcp"
                 or not any(host in network for network in LAN)
                 or not root.is_dir() or not os.access(root, os.W_OK | os.X_OK)
                 or root.is_relative_to(projects.resolve()) or os.name != "posix"
-                or model not in MODELS or preset not in PRESETS
-                or os.getenv("COMFYBRIDGE_IMAGE_CONCURRENCY", "1") != "1"):
+                or model not in models or (not video and preset not in PRESETS)
+                or os.getenv(prefix + "CONCURRENCY", "1") != "1"):
             return None
-        return Settings(url, root, model, preset, os.getenv("COMFYBRIDGE_IMAGE_ENABLED") == "1")
+        if video:
+            root = root / "video"
+            if root.is_symlink() or (root.exists() and not root.is_dir()):
+                return None
+        return Settings(url, root, model, preset, os.getenv(prefix + "ENABLED") == "1", kind)
     except (KeyError, ValueError, OSError, RuntimeError, TypeError):
         return None
 
 
-class Client:
+class Transport:
+    kind = ""
+    tools = frozenset()
+
     def __init__(self, config, deadline, *, discovery_only=True):
         self.url = config.url
+        if config.kind != self.kind:
+            raise BridgeError("wrong_media_config")
         self.enabled = config.enabled and not discovery_only
         self.deadline = deadline
         self.session = requests.Session()
@@ -76,7 +91,7 @@ class Client:
         self.session.close()
 
     def _rpc(self, method, params):
-        if method == "tools/call" and not self.enabled:
+        if method == "tools/call" and (not self.enabled or params.get("name") not in self.tools):
             raise BridgeError("generation_disabled")
         message = dict(jsonrpc="2.0", method=method, params=params)
         if method != "notifications/initialized":
@@ -126,7 +141,7 @@ class Client:
         self._rpc("notifications/initialized", {})
         self.connected = True
 
-    def catalog(self):
+    def list_tools(self):
         self.connect()
         tools = {}
         params = {}
@@ -137,6 +152,15 @@ class Client:
             if not page.get("nextCursor"):
                 break
             params = {"cursor": page["nextCursor"]}
+        return tools
+
+
+class Client(Transport):
+    kind = "image"
+    tools = IMAGE_TOOLS
+
+    def catalog(self):
+        tools = self.list_tools()
         if not IMAGE_TOOLS.issubset(tools) or any(
             "task_id" not in tools[name] for name in ("image_status", "image_result")
         ):

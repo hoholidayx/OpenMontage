@@ -20,7 +20,7 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def paths(root, inputs):
+def paths(root, inputs, *, video=False):
     root = root.resolve()
 
     def path(value, base):
@@ -35,9 +35,10 @@ def paths(root, inputs):
     base = path(explicit, root) if explicit else root
     output = path(inputs["output_path"], base)
     relative = output.relative_to(root)
-    if (len(relative.parts) < 4 or relative.parts[1:3] != ("assets", "images")
-            or output.suffix.lower() != ".png"):
-        raise BridgeError("require_project_png_output")
+    folder, ext = ("video", ".mp4") if video else ("images", ".png")
+    if (len(relative.parts) < 4 or relative.parts[1:3] != ("assets", folder)
+            or output.suffix.lower() != ext):
+        raise BridgeError(f"require_project_{ext[1:]}_output")
     project = root / relative.parts[0]
     if (explicit and project != base) or not project.is_dir() or project.is_symlink():
         raise BridgeError("invalid_project")
@@ -112,7 +113,7 @@ def publish(root, output, raw):
             os.unlink(name, dir_fd=fd)
 
 
-def png(raw, *, expected=None):
+def png(raw, *, expected=None, orient=False):
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as img:
             if (img.width > 8192 or img.height > 8192 or img.width * img.height > 32_000_000
@@ -126,6 +127,10 @@ def png(raw, *, expected=None):
                 img.verify()
                 with Image.open(io.BytesIO(raw), formats=("PNG",)) as check:
                     check.load()
+                    if orient and check.getexif().get(274, 1) != 1:
+                        out = io.BytesIO()
+                        ImageOps.exif_transpose(check).save(out, "PNG")
+                        return out.getvalue()
                 return raw
             stream = io.BytesIO()
             ImageOps.exif_transpose(img).convert("RGBA" if "A" in img.getbands() else "RGB").save(stream, "PNG")
@@ -134,14 +139,15 @@ def png(raw, *, expected=None):
         raise BridgeError("invalid_image") from None
 
 
-def references(root, refs):
+def references(root, refs, *, video=False):
+    per_image, combined = (36, 36) if video else (20, 32)
     result = []
     total = 0
     for ref in refs:
         with parent(root, ref) as fd:
-            data = png(_read(fd, ref.name, 20 * MIB))
+            data = png(_read(fd, ref.name, per_image * MIB), orient=video)
         total += len(data)
-        if len(data) > 20 * MIB or total > 32 * MIB:
+        if len(data) > per_image * MIB or total > combined * MIB:
             raise BridgeError("references_too_large")
         result.append(data)
     return result

@@ -19,17 +19,17 @@ WAITING = {"pending", "submitting", "queued", "running", "submission_uncertain"}
 
 
 @contextmanager
-def _slot(state, deadline):
+def slot(state, deadline, kind="image"):
     import fcntl
 
-    with (state / "images.lock").open("a") as handle:
+    with (state / f"{kind}s.lock").open("a") as handle:
         while True:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise BridgeError("image_slot_busy")
+                    raise BridgeError(f"{kind}_slot_busy")
                 time.sleep(.1)
         yield
 
@@ -203,7 +203,7 @@ def run(config, projects, inputs):
     output, refs = media.paths(root, inputs)
     args = image.normalize(config, inputs, len(refs))
     deadline = time.monotonic() + inputs.get("poll_timeout", 600)
-    with _slot(config.state, deadline), closing(sqlite3.connect(
+    with slot(config.state, deadline), closing(sqlite3.connect(
         config.state / "tasks.sqlite", isolation_level=None, timeout=5
     )) as db, closing(Client(config, deadline, discovery_only=False)) as client:
         db.execute("PRAGMA synchronous=FULL")

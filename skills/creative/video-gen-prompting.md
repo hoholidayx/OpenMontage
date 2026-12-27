@@ -10,6 +10,13 @@ in the table below.
 
 For model-specific tips, see the linked guides below.
 
+## Local ComfyBridge deployments
+
+With `OPENMONTAGE_VIDEO_TOOL=comfybridge_video`, follow the
+[ComfyBridge video skill](../../.agents/skills/comfybridge-video/SKILL.md).
+Use only project images. Stop on an unavailable model or a disabled deployment.
+The general cloud recommendations below apply to unrestricted installations.
+
 ## Model-Specific Guides
 
 | Model | Guide | Key Insight |
