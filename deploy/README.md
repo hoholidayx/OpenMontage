@@ -19,6 +19,8 @@ NAS 运行配置已启用[图片](comfybridge-image-plan.md)和[视频](comfybri
 
 [Pi 与 Qwen4 35B 单次全流程验收](pi-qwen-acceptance.md) 记录了从立项到 FFmpeg 成片的实际操作、一次接口修复和模型自审遗漏。
 
+[Pi 与 DeepSeek V4.1 Flash 同题验收](pi-deepseek-acceptance.md) 对比两次工具调用、审核记录、混音故障与交付表现。
+
 ## 构建与发布
 
 下列命令均在 NAS 上执行。独立源码检出放在 `/root/workspace/openmontage/src`，与运行配置和项目数据分开。Mini 将审查过的提交推到 fork，NAS 仅拉取已提交的版本，不需要从 Mini 传镜像或同步开发工作区。构建使用 Python 3.12、上游 Makefile 的 install-dev 目标（模拟脚本依赖 pytest）、Node 24.22.3、Remotion 的 npm ci 和固定版本 HyperFrames 0.10.78。未安装 GPU 推理栈或模型。
