@@ -1,0 +1,24 @@
+name: comfybridge-smoke
+version: "1.0"
+description: Opt-in LAN integration test for synthetic image and video fixtures only.
+category: custom
+stability: beta
+default_checkpoint_policy: guided
+required_skills:
+  - pipelines/comfybridge-smoke/asset-director
+  - meta/reviewer
+  - meta/checkpoint-protocol
+stages:
+  - name: assets
+    skill: pipelines/comfybridge-smoke/asset-director
+    produces: [asset_manifest]
+    required_tools: [image_selector, video_selector]
+    tools_available: [image_selector, video_selector]
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Verify receipt, provenance, image guides, pose evidence, motion and audio.
+      - Confirm that resuming keeps the same remote job and local digest.
+    success_criteria:
+      - Only verified fixtures are included in the asset manifest.
+      - Report unsupported modes and visual defects separately from transport failures.

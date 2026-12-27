@@ -10,6 +10,7 @@
 !.agents/skills/comfybridge-image/SKILL.md
 !.agents/skills/comfybridge-video/SKILL.md
 !pipeline_defs/**
+!skills/pipelines/comfybridge-smoke/asset-director.md
 !styles/**
 !scripts/**
 !tests/__init__.py
