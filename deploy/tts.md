@@ -74,7 +74,8 @@ from="192.168.31.250",restrict,command="cd ~/workspace/tts-runtime && TTS_HOST=1
 cd /root/workspace/openmontage
 mountpoint -q /srv/mergerfs/storage || exit 1
 install -d -m 700 -o 1000 -g 100 /srv/mergerfs/storage/nas_workspace/openmontage/speech
-cp src/deploy/compose.tts.yaml compose.override.yaml
+install -d -m 700 -o 1000 -g 100 /srv/mergerfs/storage/nas_workspace/openmontage/comfybridge
+cp src/deploy/compose.providers.yaml compose.override.yaml
 docker compose config -q
 ```
 

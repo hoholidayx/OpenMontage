@@ -1,0 +1,38 @@
+# Install as compose.override.yaml beside compose.yaml after provisioning the private NAS directories.
+services:
+  backlot:
+    environment:
+      OPENMONTAGE_IMAGE_TOOL: comfybridge_image
+      COMFYBRIDGE_MCP_URL: http://192.168.31.192:8787/mcp
+      COMFYBRIDGE_STATE_DIR: /data/comfybridge
+      COMFYBRIDGE_IMAGE_MODEL: chatr-omni
+      COMFYBRIDGE_IMAGE_PRESET: fast
+      COMFYBRIDGE_IMAGE_CONCURRENCY: "1"
+      # Discovery only. No MCP tool calls until explicitly enabled by the operator.
+      COMFYBRIDGE_IMAGE_ENABLED: "0"
+      OPENMONTAGE_TTS_TOOL: breeze_tts
+      BREEZE_CONFIG: /run/secrets/breeze.json
+      BREEZE_STATE_DIR: /data/speech
+    volumes:
+      - type: bind
+        source: /srv/mergerfs/storage/nas_workspace/openmontage/comfybridge
+        target: /data/comfybridge
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./breeze.json
+        target: /run/secrets/breeze.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/mergerfs/storage/nas_workspace/openmontage/speech
+        target: /data/speech
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./studio-ssh
+        target: /home/montage/.ssh
+        read_only: true
+        bind:
+          create_host_path: false
