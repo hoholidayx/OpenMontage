@@ -7,6 +7,7 @@ the tool file in tools/audio/; no changes to this selector are needed.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from tools.base_tool import (
@@ -141,6 +142,10 @@ class TTSSelector(BaseTool):
                 "type": "integer",
                 "description": "Optional generation seed for providers that support reproducible speech.",
             },
+            "request_id": {
+                "type": "string",
+                "description": "Local Breeze request identity for a manually confirmed new attempt.",
+            },
             "voice_performance": {
                 "type": "object",
                 "description": "Structured voice-performance plan or section delivery cues from the script artifact.",
@@ -178,7 +183,10 @@ class TTSSelector(BaseTool):
         from tools.tool_registry import registry
 
         registry.ensure_discovered()
-        return [t for t in registry.get_by_capability("tts") if t.name != self.name]
+        # An operator pin also constrains rankings, cost estimates and fallbacks.
+        pin = os.getenv("OPENMONTAGE_TTS_TOOL", "").strip()
+        return [t for t in registry.get_by_capability("tts")
+                if t.name != self.name and (not pin or t.name == pin)]
 
     @property
     def fallback_tools(self) -> list[str]:
@@ -215,6 +223,9 @@ class TTSSelector(BaseTool):
         from tools.provider_routing import filter_explicit_route
 
         candidates = filter_explicit_route(inputs, self._providers())
+        if os.getenv("OPENMONTAGE_TTS_TOOL", "").strip():
+            preferred = inputs.get("preferred_provider", "auto")
+            candidates = [t for t in candidates if preferred in ("auto", t.provider)]
 
         # Rank mode — return scored provider rankings without generating
         if inputs.get("operation") == "rank":

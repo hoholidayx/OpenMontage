@@ -28,6 +28,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=python /opt/venv /opt/venv
 WORKDIR /opt/openmontage
 COPY --from=remotion /composer/node_modules remotion-composer/node_modules
+# Pi starts only the configured Studio service, with an optional restricted key.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/*
 COPY . .
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/openmontage/deploy/bin:/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 npm_config_offline=true BACKLOT_HOST=0.0.0.0 \

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 umask 077
 exec 9>.manage.lock
 flock -n 9 || { echo "Another operation is in progress" >&2; exit 1; }
-compose=(docker compose -f compose.yaml -p openmontage)
+compose=(docker compose -p openmontage)
 endpoint=http://192.168.31.250:4750
 fail() { echo "$*" >&2; exit 1; }
 

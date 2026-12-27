@@ -116,3 +116,7 @@ pytest-of-*/
 
 # GFPGAN/facexlib download face-detection weights to ./gfpgan/weights at runtime
 gfpgan/
+
+# NAS deployment-only speech configuration, references and SSH identity
+/pi-speech/
+/studio-ssh/

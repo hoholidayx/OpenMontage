@@ -6,6 +6,7 @@
 !lib/**
 !schemas/**
 !tools/**
+!.agents/skills/breeze-tts/SKILL.md
 !pipeline_defs/**
 !styles/**
 !scripts/**
