@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -22,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from backlot.state import (
     PROJECTS_DIR,
     REPO_ROOT,
-    list_projects,
+    project_path,
     load_board_state,
     series_from_disk,
     summarize_project,
@@ -95,7 +97,11 @@ def _cached_summaries() -> list[dict]:
         return []
     summaries = []
     for entry in sorted(PROJECTS_DIR.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(("_", ".")):
+        if entry.name.startswith(("_", ".")):
+            continue
+        try:
+            entry = _safe_project_dir(entry.name)
+        except HTTPException:
             continue
         cached = _summary_cache.get(entry.name)
         if cached is None:
@@ -119,15 +125,13 @@ def _cached_summaries() -> list[dict]:
 
 # Watch-loop hot path: pure string comparison, no per-path filesystem calls
 # (change batches can be thousands of paths during a render).
-import os as _os
-
-_PROJECTS_ROOT_STR = _os.path.normcase(str(PROJECTS_DIR.resolve()))
+_PROJECTS_ROOT_STR = os.path.normcase(str(PROJECTS_DIR.resolve()))
 
 
 def _project_of_change(path_str: str) -> Optional[str]:
     """Map a changed filesystem path to a project id (None = irrelevant)."""
-    norm = _os.path.normcase(_os.path.normpath(path_str))
-    if not norm.startswith(_PROJECTS_ROOT_STR):
+    norm = os.path.normcase(os.path.normpath(path_str))
+    if not norm.startswith(_PROJECTS_ROOT_STR + os.sep):
         return None
     rel = norm[len(_PROJECTS_ROOT_STR):].lstrip("\\/")
     if not rel:
@@ -169,6 +173,23 @@ async def _lifespan(app: FastAPI):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+def _allowed_hosts() -> list[str]:
+    hosts = ["127.0.0.1", "localhost"]
+    for value in os.getenv("BACKLOT_ALLOWED_HOSTS", "").split(","):
+        host = value.strip().lower()
+        if not host:
+            continue
+        # Never pass wildcard patterns, URLs or ports to TrustedHostMiddleware.
+        if len(host) > 253 or not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError("BACKLOT_ALLOWED_HOSTS requires exact hostnames or IPv4 addresses")
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
 
 
 def create_app() -> FastAPI:
@@ -252,14 +273,7 @@ def create_app() -> FastAPI:
 
     @app.get("/thumb/{project_id}/{file_path:path}")
     async def thumb(project_id: str, file_path: str, w: int = 640) -> FileResponse:
-        project_dir = _safe_project_dir(project_id)
-        target = (project_dir / file_path).resolve()
-        try:
-            target.relative_to(project_dir.resolve())
-        except ValueError:
-            raise HTTPException(status_code=403, detail="path escapes project")
-        if not target.is_file():
-            raise HTTPException(status_code=404, detail="media not found")
+        target = _safe_media(project_id, file_path)
         width = min(THUMB_WIDTHS, key=lambda x: abs(x - w))
         cached = await asyncio.to_thread(_thumbnail_for, target, width)
         if cached is None:
@@ -274,14 +288,7 @@ def create_app() -> FastAPI:
 
     @app.get("/media/{project_id}/{file_path:path}")
     async def media(project_id: str, file_path: str) -> FileResponse:
-        project_dir = _safe_project_dir(project_id)
-        target = (project_dir / file_path).resolve()
-        try:
-            target.relative_to(project_dir.resolve())
-        except ValueError:
-            raise HTTPException(status_code=403, detail="path escapes project")
-        if not target.is_file():
-            raise HTTPException(status_code=404, detail="media not found")
+        target = _safe_media(project_id, file_path)
         return FileResponse(target)
 
     # ---- UI ------------------------------------------------------------
@@ -315,7 +322,7 @@ def create_app() -> FastAPI:
 
     # Loopback binding alone does not prevent browser DNS-rebinding requests.
     app.add_middleware(
-        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False,
+        TrustedHostMiddleware, allowed_hosts=_allowed_hosts(), www_redirect=False,
     )
     return app
 
@@ -323,12 +330,26 @@ def create_app() -> FastAPI:
 def _safe_project_dir(project_id: str) -> Path:
     # ':' rejects Windows drive-relative ids like "C:" (PROJECTS_DIR / "C:"
     # collapses back to PROJECTS_DIR itself).
-    if any(c in project_id for c in "/\\:") or project_id in (".", ".."):
+    if not project_id or any(c in project_id for c in "/\\:\x00") or project_id in (".", ".."):
         raise HTTPException(status_code=400, detail="invalid project id")
-    project_dir = PROJECTS_DIR / project_id
+    root = PROJECTS_DIR.resolve()
+    candidate = root / project_id
+    project_dir = project_path(root, candidate)
+    if project_dir is None or project_dir.parent != root or candidate.is_symlink():
+        raise HTTPException(status_code=403, detail="path escapes projects root")
     if not project_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"unknown project: {project_id}")
     return project_dir
+
+
+def _safe_media(project_id: str, file_path: str) -> Path:
+    project_dir = _safe_project_dir(project_id)
+    target = project_path(project_dir, project_dir / file_path)
+    if target is None:
+        raise HTTPException(status_code=403, detail="path escapes project")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="media not found")
+    return target
 
 
 def _sse(payload: dict) -> str:
@@ -360,6 +381,7 @@ def _thumbnail_for(source: Path, width: int) -> Optional[Path]:
             import subprocess
             result = subprocess.run(
                 ["ffmpeg", "-y", "-loglevel", "error", "-ss", "1.5",
+                 "-format_whitelist", "mov,matroska", "-protocol_whitelist", "file",
                  "-i", str(source), "-frames:v", "1",
                  "-vf", f"scale={width}:-2", str(tmp)],
                 capture_output=True, timeout=30,

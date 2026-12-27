@@ -254,3 +254,110 @@ class TestFindingsFixes:
         fake_video.write_bytes(b"\x00" * 4096)
         res = client.get("/thumb/vid/renders/final.mp4")
         assert res.status_code == 404  # never the raw video bytes (F-03)
+
+
+@pytest.mark.parametrize("bind", [None, "0.0.0.0", "192.168.31.250"])
+def test_foreground_bind(monkeypatch, bind):
+    import uvicorn
+    from backlot import __main__ as cli
+
+    monkeypatch.delenv("BACKLOT_HOST", raising=False)
+    if bind:
+        monkeypatch.setenv("BACKLOT_HOST", bind)
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: pytest.fail(url))
+    assert cli.main(["serve", "--port", "4751"]) == 0
+    assert calls[0]["host"] == (bind or "127.0.0.1")
+    assert calls[0]["port"] == 4751
+
+
+def test_local_open(monkeypatch):
+    from backlot import __main__ as cli
+
+    urls = []
+    monkeypatch.setenv("BACKLOT_PORT", "4751")
+    monkeypatch.setattr(cli, "_server_alive", lambda port: True)
+    monkeypatch.setattr(cli.webbrowser, "open", urls.append)
+    assert cli.main(["open", "film"]) == 0
+    assert urls == ["http://127.0.0.1:4751/p/film"]
+
+
+def test_explicit_hosts_extend_loopback_only(monkeypatch, projects_root):
+    monkeypatch.delenv("BACKLOT_ALLOWED_HOSTS", raising=False)
+    with TestClient(server_mod.create_app()) as c:
+        assert c.get("/", headers={"Host": "192.168.31.250"}).status_code == 400
+    monkeypatch.setenv("BACKLOT_ALLOWED_HOSTS", " 192.168.31.250, OpenMontage.home.arpa, ")
+    with TestClient(server_mod.create_app()) as c:
+        for host in ("127.0.0.1", "localhost", "192.168.31.250:4750", "openmontage.home.arpa"):
+            assert c.get("/", headers={"Host": host}).status_code == 200
+        for host in ("192.168.31.251", "openmontage.home.arpa.evil", "www.openmontage.home.arpa"):
+            assert c.get("/", headers={"Host": host}).status_code == 400
+
+
+@pytest.mark.parametrize("value", ["*", "ok,*.home.arpa", "host:80", "https://bad", "a b"])
+def test_invalid_allowlist_fails_closed(monkeypatch, value):
+    monkeypatch.setenv("BACKLOT_ALLOWED_HOSTS", value)
+    with pytest.raises(ValueError, match="BACKLOT_ALLOWED_HOSTS"):
+        server_mod.create_app()
+
+
+def test_external_project_is_invisible(client, projects_root):
+    outside = _make_project(projects_root.parent, "outside")
+    (projects_root / "linked").symlink_to(outside, target_is_directory=True)
+    assert client.get("/api/projects").json() == []
+    for url in ("/api/project/linked/state", "/api/project/linked/events",
+                "/media/linked/project.json", "/thumb/linked/project.json"):
+        assert client.get(url).status_code == 403
+
+
+def test_nested_links_cannot_leak_files_or_metadata(client, projects_root):
+    film = _make_project(projects_root)
+    private = projects_root.parent / "private"
+    _write_json(private / "secret.json", {"title": "do-not-expose", "series": "do-not-expose"})
+    _write_png(private / "secret.png")
+    (film / "project.json").unlink()
+    for name in ("project.json", "events.jsonl", "checkpoint_assets.json", "artifacts/script.json"):
+        (film / name).symlink_to(private / "secret.json")
+    (film / "snapshots").symlink_to(private, target_is_directory=True)
+    (film / "renders" / "bad.mp4").symlink_to(private / "secret.json")
+    (film / "loop").symlink_to("loop")
+    for url in ("/api/projects", "/api/project/film/state"):
+        result = client.get(url)
+        assert result.status_code == 200
+        assert "do-not-expose" not in result.text
+        assert "secret.png" not in result.text
+        assert "bad.mp4" not in result.text
+    for endpoint in ("media", "thumb"):
+        for name in ("snapshots/secret.png", "renders/bad.mp4", "loop", "%2e%2e/private"):
+            assert client.get(f"/{endpoint}/film/{name}").status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_project_sse_filters_changes_and_releases_queue(projects_root):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    _make_project(projects_root)
+    endpoint = next(r.endpoint for r in server_mod.create_app().routes
+                    if r.path == "/api/project/{project_id}/events")
+    response = await endpoint("film", AsyncMock(is_disconnected=AsyncMock(return_value=False)))
+    assert response.headers["x-accel-buffering"] == "no"
+    stream = response.body_iterator
+    try:
+        assert '"type": "hello"' in await anext(stream)
+        server_mod.hub.publish("other")
+        server_mod.hub.publish("film")
+        event = await asyncio.wait_for(anext(stream), 1)
+        assert json.loads(event.removeprefix("data: ")) == {"type": "change", "project_id": "film"}
+    finally:
+        await stream.aclose()
+    assert not server_mod.hub._subscribers
+
+
+def test_range_suffix_and_unsatisfiable(client, projects_root):
+    (_make_project(projects_root) / "renders" / "clip.mp4").write_bytes(b"abcdefghij")
+    url = "/media/film/renders/clip.mp4"
+    result = client.get(url, headers={"Range": "bytes=-3"})
+    assert (result.status_code, result.content) == (206, b"hij")
+    assert client.get(url, headers={"Range": "bytes=10-"}).status_code == 416

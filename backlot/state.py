@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
-from lib.events import read_events
+from lib.events import EVENTS_FILENAME, read_events
 from lib.paths import PROJECTS_DIR, REPO_ROOT  # single source of truth (env-overridable)
 
 MEDIA_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
@@ -38,10 +38,32 @@ LIVE_WINDOW_SECONDS = 5 * 60
 STALL_WINDOW_SECONDS = 10 * 60
 
 
-def _read_json(path: Path) -> Optional[dict]:
+def project_path(project_dir: Path, path: Path) -> Optional[Path]:
+    """Resolve before reading, including links in intermediate directories."""
+    try:
+        target = path.resolve()
+        target.relative_to(project_dir.resolve())
+        return target
+    except (ValueError, OSError, RuntimeError):  # includes loops and embedded NUL
+        return None
+
+
+def _project_files(project_dir: Path, directory: Path, pattern: str = "*"):
+    base = project_path(project_dir, directory)
+    if base and base.is_dir():
+        for path in sorted(base.glob(pattern)):
+            target = project_path(project_dir, path)
+            if target and target.is_file():
+                yield path
+
+
+def _read_json(project_dir: Path, path: Path) -> Optional[dict]:
     """Read a JSON file, returning None on any failure."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        target = project_path(project_dir, path)
+        if not target or not target.is_file():
+            return None
+        with open(target, encoding="utf-8", errors="replace") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError, UnicodeError):
@@ -63,7 +85,7 @@ def _rel(project_dir: Path, path: Path) -> str:
 @lru_cache(maxsize=32)
 def _load_pipeline_meta(pipeline_type: Optional[str]) -> dict[str, Any]:
     """Stage order + gate flags from the manifest; graceful fallback."""
-    if pipeline_type and pipeline_type != "unknown":
+    if pipeline_type and pipeline_type != "unknown" and re.fullmatch(r"[\w-]+", pipeline_type):
         try:
             from lib.pipeline_loader import load_pipeline
             manifest = load_pipeline(pipeline_type)
@@ -107,11 +129,7 @@ def _resolve_artifact(project_dir: Path, value: Any) -> Optional[dict]:
         p = Path(value)
         if not p.is_absolute():
             p = project_dir / value
-        try:
-            p.resolve().relative_to(Path(project_dir).resolve())
-        except (ValueError, OSError):
-            return None
-        return _read_json(p)
+        return _read_json(project_dir, p)
     return None
 
 
@@ -120,7 +138,7 @@ def _collect_checkpoints(project_dir: Path) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for path in sorted(project_dir.glob("checkpoint_*.json")):
         stage = path.stem[len("checkpoint_"):]
-        data = _read_json(path)
+        data = _read_json(project_dir, path)
         if data is not None:
             data["_mtime"] = path.stat().st_mtime
             out[stage] = data
@@ -131,12 +149,10 @@ def _collect_history(project_dir: Path) -> dict[str, list[dict]]:
     """Archived checkpoint versions per stage (oldest first)."""
     history_dir = project_dir / "history"
     out: dict[str, list[dict]] = {}
-    if not history_dir.is_dir():
-        return out
-    for path in sorted(history_dir.glob("checkpoint_*.json")):
+    for path in _project_files(project_dir, history_dir, "checkpoint_*.json"):
         m = re.match(r"checkpoint_(.+?)_\d", path.stem)
         stage = m.group(1) if m else path.stem[len("checkpoint_"):]
-        data = _read_json(path)
+        data = _read_json(project_dir, path)
         if data is not None:
             out.setdefault(stage, []).append(data)
     return out
@@ -248,12 +264,12 @@ def _collect_artifacts(project_dir: Path, checkpoints: dict[str, dict]) -> dict[
     artifacts: dict[str, dict] = {}
     art_dir = project_dir / "artifacts"
     for name, filename in ARTIFACT_FILES.items():
-        data = _read_json(art_dir / filename)
+        data = _read_json(project_dir, art_dir / filename)
         if data is not None:
             artifacts[name] = data
     # decision_log historically also lives at project root
     if "decision_log" not in artifacts:
-        data = _read_json(project_dir / "decision_log.json")
+        data = _read_json(project_dir, project_dir / "decision_log.json")
         if data is not None:
             artifacts["decision_log"] = data
     # Backfill from checkpoint-embedded artifacts.
@@ -291,7 +307,7 @@ def _resolve_asset_path(project_dir: Path, raw_path: str) -> Optional[Path]:
             candidates.append(project_dir.parent / Path(*parts[1:]))
     for c in candidates:
         try:
-            if c.is_file():
+            if project_path(project_dir, c) and c.is_file():
                 return c
         except OSError:
             continue
@@ -356,10 +372,10 @@ def _find_scene_snapshot(project_dir: Path, scene_id: str) -> Optional[dict]:
     shows. Accept exact `<scene_id>.<ext>` and `<scene_id>_*.<ext>` forms.
     """
     snap_dir = project_dir / "snapshots"
-    if not scene_id or not snap_dir.is_dir():
+    if not scene_id:
         return None
     try:
-        for f in sorted(snap_dir.iterdir()):
+        for f in _project_files(project_dir, snap_dir):
             if not f.is_file() or f.suffix.lower() not in MEDIA_IMAGE_EXT:
                 continue
             stem = f.stem
@@ -518,26 +534,26 @@ def _scan_media(project_dir: Path) -> dict[str, list[dict]]:
 
     renders_dir = project_dir / "renders"
     if renders_dir.is_dir():
-        for f in sorted(renders_dir.iterdir()):
+        for f in _project_files(project_dir, renders_dir):
             if f.suffix.lower() in MEDIA_VIDEO_EXT and f.is_file():
                 renders.append({"path": _rel(project_dir, f), "size": f.stat().st_size,
                                 "mtime": f.stat().st_mtime})
     # Atelier heuristic: deliverables at project root.
-    for f in sorted(project_dir.glob("*.mp4")):
+    for f in _project_files(project_dir, project_dir, "*.mp4"):
         renders.append({"path": _rel(project_dir, f), "size": f.stat().st_size,
                         "mtime": f.stat().st_mtime, "at_root": True})
-    for f in sorted(project_dir.glob("*.mp3")):
+    for f in _project_files(project_dir, project_dir, "*.mp3"):
         music.append({"path": _rel(project_dir, f), "at_root": True})
     music_dir = project_dir / "assets" / "music"
     if music_dir.is_dir():
-        for f in sorted(music_dir.iterdir()):
+        for f in _project_files(project_dir, music_dir):
             if f.suffix.lower() in MEDIA_AUDIO_EXT:
                 music.append({"path": _rel(project_dir, f)})
 
     for dirname in ("snapshots", "verify"):
         d = project_dir / dirname
         if d.is_dir():
-            for f in sorted(d.iterdir()):
+            for f in _project_files(project_dir, d):
                 if f.suffix.lower() in MEDIA_IMAGE_EXT and f.is_file():
                     snapshots.append({"path": _rel(project_dir, f)})
 
@@ -561,7 +577,7 @@ def _find_poster(project_dir: Path, state: dict) -> Optional[str]:
         if not d.is_dir():
             continue
         try:
-            for f in sorted(d.iterdir()):
+            for f in _project_files(project_dir, d):
                 if f.is_file() and f.suffix.lower() in MEDIA_IMAGE_EXT:
                     return _rel(project_dir, f)
         except OSError:
@@ -580,9 +596,10 @@ def _last_activity(project_dir: Path) -> float:
         candidates = list(project_dir.glob("checkpoint_*.json"))
         candidates.append(project_dir / "events.jsonl")
         art = project_dir / "artifacts"
-        if art.is_dir():
-            candidates.extend(art.glob("*.json"))
+        candidates.extend(_project_files(project_dir, art, "*.json"))
         for p in candidates:
+            if not project_path(project_dir, p):
+                continue
             try:
                 latest = max(latest, p.stat().st_mtime)
             except OSError:
@@ -601,8 +618,8 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
     project_dir = Path(project_dir)
     project_id = project_dir.name
 
-    marker = _read_json(project_dir / "project.json") or {}
-    meta_json = _read_json(project_dir / "meta.json") or {}
+    marker = _read_json(project_dir, project_dir / "project.json") or {}
+    meta_json = _read_json(project_dir, project_dir / "meta.json") or {}
 
     checkpoints = _collect_checkpoints(project_dir)
     history = _collect_history(project_dir)
@@ -617,7 +634,8 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
     pipeline_meta = _load_pipeline_meta(pipeline_type)
 
     artifacts = _collect_artifacts(project_dir, checkpoints)
-    events = read_events(project_dir, limit=250)
+    event_file = project_path(project_dir, project_dir / EVENTS_FILENAME)
+    events = read_events(project_dir, limit=250) if event_file and event_file.is_file() else []
     storyboard = _build_storyboard(project_dir, artifacts, events)
     media = _scan_media(project_dir)
 
@@ -680,7 +698,7 @@ def _series_of(marker: dict[str, Any]) -> Optional[str]:
 
 def series_from_disk(project_dir: Path) -> Optional[str]:
     """Series label for a project whose full summary failed to build."""
-    return _series_of(_read_json(Path(project_dir) / "project.json") or {})
+    return _series_of(_read_json(project_dir, Path(project_dir) / "project.json") or {})
 
 
 def summarize_project(project_dir: Path) -> dict[str, Any]:
@@ -716,7 +734,7 @@ def list_projects(projects_dir: Optional[Path] = None) -> list[dict[str, Any]]:
         return []
     summaries = []
     for entry in sorted(root.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(("_", ".")):
+        if entry.is_symlink() or not entry.is_dir() or entry.name.startswith(("_", ".")):
             continue
         try:
             summaries.append(summarize_project(entry))
