@@ -11,7 +11,7 @@ Mini 上的 Agent → SSH → NAS 上的 docker compose exec -T backlot
   → NAS 校验并保存项目 PNG → ToolResult → Agent 更新资产清单与 checkpoint
 ```
 
-OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和人工审核。Bridge 管理工作流、GPU 排队与按需启动。NAS 只跟踪自己提交的任务，不直接操作 ComfyUI。Backlot 在 `192.168.31.250:4750` 只读展示项目和事件，不新增管理接口。视频的双 ID 恢复和 MP4 下载见[视频接入计划](comfybridge-video-plan.md)。
+OpenMontage 沿用 [Agent Guide](../AGENT_GUIDE.md)、pipeline、阶段技能和人工审核。Bridge 管理工作流、GPU 排队与按需启动。NAS 只跟踪自己提交的任务，不直接操作 ComfyUI。Backlot 在 `192.168.31.250:4750` 只读展示项目和事件，不新增管理接口。视频的双 ID 恢复和 MP4 下载见[视频接入说明](comfybridge-video-plan.md)。
 
 | 层次 | 已部署的 Studio Breeze | ComfyBridge 图片 |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ COMFYBRIDGE_IMAGE_ENABLED=0
 
 ## 检查与验收
 
-在 NAS 部署目录执行以下检查。脚本检查路由和状态目录的临时文件读写，仅向 Bridge 发送初始化、初始化通知和工具清单请求，探测客户端禁止调用任何 MCP 工具。
+在 NAS 部署目录执行以下检查。脚本检查路由和状态目录的临时文件读写，向 Bridge 发送初始化、初始化通知和工具清单请求，并通过同源 HTTP GET 检查视频能力。探测客户端禁止调用任何 MCP 工具。
 
 ```bash
 cd /root/workspace/openmontage

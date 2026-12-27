@@ -15,9 +15,9 @@
 
 [ComfyBridge 图片 Provider](comfybridge-image-plan.md) 已部署为仅发现模式。共享的 [Compose 覆盖文件](compose.providers.yaml) 保留 Studio TTS，并将图片选择器限定为本地 Bridge。默认关闭实际生图。使用 [只读检查](check_comfybridge.py) 验证连通性，无需提交图片任务。
 
-## 视频接入计划
+## 视频接入
 
-[ComfyBridge 视频接入计划](comfybridge-video-plan.md) 记录 Pi 插件调研、Omni 与 DWD 的素材约束、双 ID 恢复和 MP4 校验。已从 NAS 只读确认部署能力，视频 Provider 尚未实现。
+[纯 Python 视频 Provider](comfybridge-video-plan.md) 已在 NAS 部署为仅发现模式。`video_selector` 固定使用 `comfybridge_video`，默认 Omni，按需显式选择 DWD。视频与图片的生成开关相互独立，均为关闭状态。共享检查脚本只执行 MCP 握手、工具清单和视频能力 GET，不会调用生成工具。详见[输入与恢复说明](../.agents/skills/comfybridge-video/SKILL.md)和[部署与回滚](comfybridge-video-plan.md#部署与只读检查)。
 
 ## 构建与发布
 
