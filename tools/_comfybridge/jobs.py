@@ -216,5 +216,8 @@ def run(config, projects, inputs):
         except (BridgeError, OSError, sqlite3.Error, KeyError, ValueError, TypeError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, BridgeError) else "storage_or_protocol_error"
             return dict(public, state=job["phase"], error_code=reason, **job["pose"], **job["timing"])
+        if job["result"]["pose_control_applied"]:
+            # image.verify requires both flags, including on older persisted receipts.
+            public["pose_control_supported"] = True
         return dict(public, state="completed", output=str(output), from_cache=cached,
                     provider="comfybridge", **job["result"], **job["timing"])

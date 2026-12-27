@@ -200,6 +200,7 @@ def test_ordered_pose_edit_replay_from_snapshot(lab):
     assert base64.b64decode(first["images"][0]) == picture("blue")
     assert base64.b64decode(first["images"][1]).startswith(b"\x89PNG")
     assert result.seed == 42 and result.data["pose_control_applied"]
+    assert result.data["pose_control_supported"] is True
     assert "base64" not in json.dumps(result.data)
     assert not run(lab, **{**args, "image_paths": list(reversed(args["image_paths"]))}, seed=0).success
 

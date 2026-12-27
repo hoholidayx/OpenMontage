@@ -20,7 +20,9 @@ providers, direct ComfyUI workflows, or remote image URLs.
   preserve and what to change using <image1>, <image2> in input order.
 - Only request pose_control=true for ChatR Omni with exactly two references.
   Identify the character and known pose depth map by their actual numbers in prompt.
-  Check pose_control_applied before accepting. Never infer depth from image count.
+  Check pose_control_supported and pose_control_applied before accepting.
+  Never infer depth from image count. For arm extensions, specify a wide view
+  with headroom and inspect fingertips and feet, even when pose control ran.
 - Use a stable external_task_id per project asset attempt. Repeat the identical
   call to resume. Inputs are frozen at first submission. Use a fresh output path
   and ID for intentional variants after approval. Never auto-retry an inspect_job.

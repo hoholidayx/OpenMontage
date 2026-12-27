@@ -28,6 +28,10 @@ Use the original local still images in the same project.
 - On timeout resume by repeating identical inputs. Keep request_id and task_id
   separate. Stop on inspect_job, multiple matches, or a workflow conflict.
   Never invent a new key for an uncertain submission.
+- Check frame zero and the final decoded frame against the guides. A guide can
+  influence the shot without reproducing its endpoint. For a precise opening,
+  describe the initial layout and a short hold before any motion. Check for
+  subject clipping and review the native audio level before mixing.
 - Review continuity, timing, the last frame and audio content. Record both IDs,
   model, workflow and version, reference roles, actual duration, resolution, frames,
   sound, warnings, digest and verified artifact path. Only completed clips count
